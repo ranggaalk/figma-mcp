@@ -52,16 +52,37 @@ Kalau versi plugin dan server berbeda, setiap tool menampilkan peringatan.
 | Design system | `get_styles` | Style lokal (warna, teks, efek) dan variable; opsional variable library tim dan style dari katalog |
 | | `get_components` | Komponen dan component set beserta properti dan variant-nya, komponen library yang sudah dipakai, dan isi katalog library |
 | | `save_library_catalog` | Simpan key komponen dan style file library ini, supaya bisa dipakai dari file lain |
-| Mendesain | `build_design` | Buat frame beserta seluruh isinya dari satu spec JSON |
+| Mendesain | `build_design` | Buat frame beserta seluruh isinya dari satu spec JSON, langsung (`spec`) atau dari berkas (`specPath`) |
 | | `update_nodes` | Ubah properti node yang sudah ada dengan format yang sama |
 | | `place_image` | Masukkan file PNG/JPEG/GIF sebagai rectangle baru atau sebagai fill node |
-| | `execute_code` | Jalankan kode Plugin API untuk hal yang tidak bisa diungkapkan lewat spec |
+| | `execute_code` | Jalankan kode Plugin API untuk hal yang tidak bisa diungkapkan lewat spec; kode dan datanya bisa dari berkas (`codePath`, `dataPath`) |
 | Memeriksa | `check_design` | Temukan teks terpotong, konten terpotong, ukuran bawaan 100px, kontras rendah, warna di luar token, dan lainnya |
 | | `export_node` | Render node ke PNG supaya agent bisa melihat hasilnya |
 | Keamanan | `save_checkpoint` | Simpan versi bernama ke version history file |
 | Pengetahuan | `get_skill` | Baca skill desain bawaan (lihat di bawah) |
 
 `build_design`, `update_nodes`, `place_image`, dan `execute_code` menerima `screenshot: true` untuk langsung mengembalikan PNG hasilnya.
+
+### Masukan dari berkas
+
+Spec atau data yang besar tidak perlu diketik agent sebagai argumen tool. Agent menulisnya ke berkas dengan tool miliknya sendiri, lalu memberi path-nya:
+
+| Tool | Opsi | Isi berkas |
+| --- | --- | --- |
+| `build_design` | `specPath` (pengganti `spec`) | Satu spec dalam `.json`, diperiksa sama seperti spec langsung |
+| `execute_code` | `codePath` (pengganti `code`) | Isi fungsi async dalam `.js`, `.mjs`, atau `.ts` |
+| `execute_code` | `dataPath` | Data dalam `.json`; hasil parse-nya tersedia di kode sebagai `data` |
+
+```js
+// execute_code dengan dataPath: "/tmp/screens.json"
+for (const spec of data.screens) await h.build(spec);
+return data.screens.length;
+```
+
+- Path mengikuti aturan `place_image`: `~/…`, path relatif, dan path Windows (`C:\…`, dibaca lewat `/mnt/c`). Batas ukuran 20 MB per berkas.
+- Hanya ekstensi di tabel yang diterima, dan pesan error tidak pernah mengutip isi berkas. Jadi path yang salah ketik tidak bisa membawa berkas lain (misalnya `.env`) ke Figma.
+- `dataPath` tidak menggeser nomor baris pada pesan error sintaks, dan panggilan tetap satu langkah undo.
+- Opsi ini hanya ada di server. Plugin tidak berubah, jadi cukup `npm run build` lalu sambungkan ulang MCP server.
 
 ### Builder (`build_design` / `update_nodes`)
 
@@ -194,6 +215,7 @@ Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plu
 | Protokol bersama dan versi | `src/protocol.ts` |
 | Skema spec untuk agent | `src/spec-schema.ts` |
 | Katalog library | `src/catalog.ts` |
+| Membaca berkas spec, kode, dan data | `src/files.ts` |
 | Plugin: loop pesan | `plugin/src/code.ts` |
 | Plugin: builder | `plugin/src/builder.ts` |
 | Plugin: pencarian variable/style/komponen | `plugin/src/library.ts` |

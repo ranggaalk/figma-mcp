@@ -1,6 +1,9 @@
 // Read tools, export and execute_code.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { connectPlugin, imageOf, jsonOf, loadFonts, sleep, startServer, textOf } from "./helpers.mjs";
 import { createMockFigma, PNG_1X1 } from "./mock-figma.mjs";
@@ -209,4 +212,81 @@ test("each execute_code call is its own undo step", async () => {
   await server.call("execute_code", { code: "figma.createRectangle();" });
   assert.equal(figma._test.undoDepth(), before + 1);
   await sleep(10);
+});
+
+test("execute_code runs code from codePath and reads dataPath as `data`", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "figma-bridge-code-"));
+  try {
+    const dataFile = join(dir, "screens.json");
+    const names = Array.from({ length: 300 }, (_, i) => `Screen ${i + 1}`);
+    writeFileSync(dataFile, JSON.stringify({ names, quote: 'He said "hi"\n\u2028', __proto__: { polluted: true } }));
+    const codeFile = join(dir, "make.ts");
+    writeFileSync(
+      codeFile,
+      [
+        "const last: string = data.names[data.names.length - 1];",
+        "const frame = figma.createFrame();",
+        "frame.name = last;",
+        "return { count: data.names.length, last, quote: data.quote, polluted: ({} as any).polluted, frame };",
+      ].join("\n"),
+    );
+
+    const fromFiles = await server.call("execute_code", { codePath: codeFile, dataPath: dataFile });
+    assert.equal(fromFiles.isError, undefined, textOf(fromFiles));
+    const out = jsonOf(fromFiles).result;
+    assert.equal(out.count, 300);
+    assert.equal(out.frame.name, "Screen 300");
+    assert.equal(out.quote, 'He said "hi"\n\u2028');
+    assert.equal(out.polluted, undefined, "data is parsed as JSON, so __proto__ stays a plain key");
+
+    const inline = await server.call("execute_code", { code: "return data.names[1];", dataPath: dataFile });
+    assert.equal(jsonOf(inline).result, "Screen 2");
+
+    const syntax = await server.call("execute_code", { code: "const a = 1;\nconst b = ;", dataPath: dataFile });
+    assert.equal(syntax.isError, true);
+    assert.match(textOf(syntax), /line 2/, "data does not shift the reported line");
+
+    const both = await server.call("execute_code", { code: "return 1;", codePath: codeFile });
+    assert.equal(both.isError, true);
+    assert.match(textOf(both), /code or codePath, not both/);
+    const neither = await server.call("execute_code", { dataPath: dataFile });
+    assert.equal(neither.isError, true);
+    assert.match(textOf(neither), /either code or codePath/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("codePath and dataPath refuse other file types and never quote their content", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "figma-bridge-code-"));
+  try {
+    const secret = join(dir, "notes.txt");
+    writeFileSync(secret, "TOKEN=do-not-leak");
+    const code = await server.call("execute_code", { codePath: secret });
+    assert.equal(code.isError, true);
+    assert.match(textOf(code), /codePath must point to a \.js or \.mjs or \.ts file/);
+    const data = await server.call("execute_code", { code: "return 1;", dataPath: secret });
+    assert.equal(data.isError, true);
+    assert.match(textOf(data), /dataPath must point to a \.json file/);
+
+    const broken = join(dir, "broken.json");
+    writeFileSync(broken, '{"token":"do-not-leak"');
+    const invalid = await server.call("execute_code", { code: "return 1;", dataPath: broken });
+    assert.equal(invalid.isError, true);
+    assert.match(textOf(invalid), /not valid JSON/);
+    for (const result of [code, data, invalid]) assert.doesNotMatch(textOf(result), /do-not-leak/);
+
+    const forbidden = join(dir, "close.js");
+    writeFileSync(forbidden, "figma.closePlugin();");
+    const closed = await server.call("execute_code", { codePath: forbidden });
+    assert.equal(closed.isError, true);
+    assert.match(textOf(closed), /closePlugin\(\), which was not run/);
+
+    const safeData = join(dir, "words.json");
+    writeFileSync(safeData, JSON.stringify({ note: "docs mention figma.closePlugin() as text" }));
+    const allowed = await server.call("execute_code", { code: "return data.note.length;", dataPath: safeData });
+    assert.equal(allowed.isError, undefined, "forbidden calls are looked for in the code, not in the data");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

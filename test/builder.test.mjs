@@ -1,6 +1,9 @@
 // build_design, update_nodes and the `h` helpers.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { connectPlugin, imageOf, jsonOf, loadFonts, startServer, textOf } from "./helpers.mjs";
 import { createMockFigma } from "./mock-figma.mjs";
@@ -415,5 +418,64 @@ test("screenshot: true returns an image, or a note while Figma is hidden", async
     assert.match(jsonOf(hidden).screenshot.skipped, /window is hidden/);
   } finally {
     plugin.setHidden(false);
+  }
+});
+
+test("build_design reads a large spec from a file with specPath", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "figma-bridge-spec-"));
+  const file = join(dir, "screen.json");
+  const rows = Array.from({ length: 40 }, (_, i) => ({ type: "text", text: `Row ${i + 1}` }));
+  writeFileSync(file, JSON.stringify({ ...CARD, name: "From file", children: [...CARD.children, ...rows] }));
+  try {
+    const result = await server.call("build_design", { specPath: file });
+    assert.equal(result.isError, undefined, textOf(result));
+    const out = jsonOf(result);
+    assert.equal(out.root.name, "From file");
+    assert.equal(out.nodeCount, 47);
+    assert.equal((await node(out.root.id)).children.at(-1).characters, "Row 40");
+    assert.equal(figma._test.undoDepth(), 1, "a spec from a file is still one undo step");
+
+    const both = await server.call("build_design", { spec: { type: "frame" }, specPath: file });
+    assert.equal(both.isError, true);
+    assert.match(textOf(both), /spec or specPath, not both/);
+    const neither = await server.call("build_design", {});
+    assert.equal(neither.isError, true);
+    assert.match(textOf(neither), /either spec or specPath/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("specPath refuses other files and bad specs without quoting their content", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "figma-bridge-spec-"));
+  const count = pageCount();
+  try {
+    const secret = join(dir, "secrets.env");
+    writeFileSync(secret, "API_KEY=do-not-leak");
+    const wrongType = await server.call("build_design", { specPath: secret });
+    assert.equal(wrongType.isError, true);
+    assert.match(textOf(wrongType), /must point to a \.json file/);
+    assert.doesNotMatch(textOf(wrongType), /do-not-leak/);
+
+    const broken = join(dir, "broken.json");
+    writeFileSync(broken, '{"type":"frame","name":"do-not-leak",}');
+    const invalid = await server.call("build_design", { specPath: broken });
+    assert.equal(invalid.isError, true);
+    assert.match(textOf(invalid), /not valid JSON/);
+    assert.doesNotMatch(textOf(invalid), /do-not-leak/);
+
+    const shape = join(dir, "shape.json");
+    writeFileSync(shape, JSON.stringify({ name: "No type" }));
+    const noType = await server.call("build_design", { specPath: shape });
+    assert.equal(noType.isError, true);
+    assert.match(textOf(noType), /not a valid spec/);
+    assert.match(textOf(noType), /spec\.type/);
+
+    const missing = await server.call("build_design", { specPath: join(dir, "nope.json") });
+    assert.equal(missing.isError, true);
+    assert.match(textOf(missing), /no file at/);
+    assert.equal(pageCount(), count, "nothing was created");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

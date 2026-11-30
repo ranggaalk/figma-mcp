@@ -5,6 +5,7 @@ import { z } from "zod";
 import { FigmaBridge } from "./bridge.js";
 import { catalogStyles, saveCatalog, searchCatalogComponents } from "./catalog.js";
 import { compileSnippet } from "./compile.js";
+import { oneOf, readJsonFile, readTextFile } from "./files.js";
 import { readImageFile } from "./images.js";
 import { loadSkills, type Skill } from "./skills.js";
 import {
@@ -80,6 +81,20 @@ async function guarded(run: () => Promise<ToolResult>): Promise<ToolResult> {
   return result;
 }
 
+/** Reads a build_design spec from a .json file and checks its shape like an inline spec. */
+async function readSpecFile(specPath: string): Promise<z.infer<typeof nodeSpecSchema>> {
+  const { value, path } = await readJsonFile(specPath, "specPath");
+  const parsed = nodeSpecSchema.safeParse(value);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .slice(0, 5)
+      .map((issue) => `spec${issue.path.map((key) => (typeof key === "number" ? `[${key}]` : `.${String(key)}`)).join("")}: ${issue.message}`)
+      .join("\n");
+    throw new Error(`specPath: ${path} is not a valid spec and nothing was created.\n${details}`);
+  }
+  return parsed.data;
+}
+
 /** Accepts ids as they appear in Figma URLs (`12-34`) as well as API form (`12:34`). */
 function normalizeNodeId(id: string): string {
   const trimmed = id.trim();
@@ -97,6 +112,7 @@ const server = new McpServer(
       "Reuse the file's design system instead of hard-coding values: get_styles lists styles and variables, get_components lists components. In specs, bind colors and spacing with { \"variable\": \"name\" } or { \"style\": \"name\" }, text with textStyle, and place components with type \"instance\".",
       "Before changing a design that already existed (not one you just created), call save_checkpoint so the user can restore it from Figma's version history.",
       "Every call that changes the document is one undo step for the user, and is rolled back automatically if it fails.",
+      "Large inputs can stay on disk: build_design takes specPath (a .json spec file) instead of spec, and execute_code takes codePath (a .js/.ts file) instead of code, plus dataPath (a .json file that the code reads as `data`). Write the file with your own tools, then pass its path.",
       "Design know-how ships with this server as skills (get_skill): read design-direction before designing a new screen, design-system before creating tokens or components, accessibility for interactive screens and reviews, ux-writing for interface text.",
       'If a tool reports that the plugin is not connected, ask the user to run Plugins → Development → "Figma MCP Bridge" in the Figma desktop app.',
     ].join("\n"),
@@ -414,9 +430,19 @@ server.registerTool(
       "- Do not call `figma.closePlugin()` (it disconnects this bridge) or `figma.commitUndo()` / `figma.triggerUndo()` (the bridge manages undo). Code that does is rejected.",
       "",
       "Each call is one undo step in Figma. If the code throws or times out, every change it made is rolled back automatically, so the file is unchanged and you can fix the code and run it again. Prefer several small calls over one very large script.",
+      "",
+      "Files instead of long arguments: `codePath` runs the code in a .js, .mjs or .ts file (give it instead of `code`), and `dataPath` reads a .json file and puts its parsed content in scope as `data`, so a large spec or data set never has to be typed into the call, e.g. `for (const spec of data.screens) await h.build(spec);`.",
     ].join("\n"),
     inputSchema: {
-      code: z.string().describe("Body of an async function. `figma`, `h` and `console` are in scope."),
+      code: z.string().optional().describe("Body of an async function. `figma`, `h` and `console` are in scope. Give this or codePath."),
+      codePath: z
+        .string()
+        .optional()
+        .describe("Path to a .js, .mjs or .ts file holding the body of the async function, instead of code."),
+      dataPath: z
+        .string()
+        .optional()
+        .describe("Path to a .json file (up to 20 MB). Its parsed content is in scope as `data`."),
       timeoutMs: z
         .number()
         .int()
@@ -430,10 +456,13 @@ server.registerTool(
     },
     annotations: { readOnlyHint: false, destructiveHint: true },
   },
-  ({ code, timeoutMs, screenshot }) =>
+  ({ code, codePath, dataPath, timeoutMs, screenshot }) =>
     guarded(async () => {
+      oneOf(code, codePath, "code", "codePath");
+      const source = code ?? (await readTextFile(codePath as string, "codePath", [".js", ".mjs", ".ts"])).text;
+      const dataJson = dataPath === undefined ? undefined : (await readJsonFile(dataPath, "dataPath")).text;
       if (!bridge.connected) throw new Error(bridge.notConnectedMessage());
-      const compiled = await compileSnippet(code);
+      const compiled = await compileSnippet(source, dataJson);
       return resultWithScreenshot(
         await bridge.request("execute_code", { compiled, timeoutMs, screenshot }, timeoutMs + PLUGIN_TIMEOUT_MARGIN_MS),
       );
@@ -460,25 +489,33 @@ server.registerTool(
       '  {"type":"frame","name":"Button","padding":[10,16],"radius":8,"fill":"#4F46E5","children":[{"type":"text","text":"Upgrade","weight":600,"color":"#FFFFFF"}]}]}]}',
       "",
       "Returns the ids of the created nodes by spec path, for later update_nodes calls.",
+      "",
+      "A large spec can come from a file: write it as JSON and pass `specPath` instead of `spec`.",
     ].join("\n"),
     inputSchema: {
-      spec: nodeSpecSchema,
+      spec: nodeSpecSchema.optional().describe("The root node to create, with its children. Give this or specPath."),
+      specPath: z
+        .string()
+        .optional()
+        .describe("Path to a .json file (up to 20 MB) holding the spec, instead of spec."),
       parentId: z.string().optional().describe("Frame (or page) to add the result to. Default: the current page."),
       index: z.number().int().min(0).optional().describe("Position among the parent's children. Default: last."),
       screenshot: screenshotSchema,
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
-  ({ spec, parentId, index, screenshot }) =>
-    guarded(async () =>
-      resultWithScreenshot(
+  ({ spec, specPath, parentId, index, screenshot }) =>
+    guarded(async () => {
+      oneOf(spec, specPath, "spec", "specPath");
+      const root = spec ?? (await readSpecFile(specPath as string));
+      return resultWithScreenshot(
         await bridge.request(
           "build_design",
-          { spec, parentId: parentId ? normalizeNodeId(parentId) : undefined, index, screenshot },
+          { spec: root, parentId: parentId ? normalizeNodeId(parentId) : undefined, index, screenshot },
           BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS,
         ),
-      ),
-    ),
+      );
+    }),
 );
 
 server.registerTool(
