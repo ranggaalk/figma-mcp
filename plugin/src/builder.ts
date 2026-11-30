@@ -1027,7 +1027,10 @@ function applySize(node: SceneNode, plan: Plan, inAutoLayout: boolean): void {
       fail(`${plan.path}.${axis}`, `${JSON.stringify(value)} could not be applied: ${errorMessage(err)}`);
     }
   };
-  const canSetModes = node.type === "TEXT" || isAutoLayout(node) || inAutoLayout;
+  // Sizing modes exist only on auto-layout frames and their children. A text outside auto layout (in a layout "none"
+  // frame or straight on the page) is sized by its auto-resize mode in step 3: setting a mode on it makes Figma throw
+  // "node must be an auto-layout frame or a child of an auto-layout frame".
+  const canSetModes = isAutoLayout(node) || inAutoLayout;
   const effectiveW = width !== undefined ? width : currentSize(node, "h");
   const effectiveH = height !== undefined ? height : currentSize(node, "v");
 

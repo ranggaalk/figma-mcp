@@ -1135,8 +1135,9 @@ export function createMockFigma(options = {}) {
     const where = axis === "h" ? "set_layoutSizingHorizontal" : "set_layoutSizingVertical";
     if (!["FIXED", "HUG", "FILL"].includes(value)) throw new Error(`in ${where}: invalid value ${value}`);
     const parentAL = node._parent && isAutoLayout(node._parent) && node._parent.type !== "PAGE";
-    if (!parentAL && !isAutoLayout(node) && node.type !== "TEXT") {
-      throw new Error(`in ${where}: This property can only be set on auto-layout frames, their children, and text nodes`);
+    // Observed in Figma: a text inside a frame without auto layout (or on the page) throws here too.
+    if (!parentAL && !isAutoLayout(node)) {
+      throw new Error(`in ${where}: node must be an auto-layout frame or a child of an auto-layout frame`);
     }
     if (value === "FILL" && (!parentAL || node._p.layoutPositioning === "ABSOLUTE")) {
       throw new Error(`in ${where}: FILL can only be set on children of auto-layout frames`);

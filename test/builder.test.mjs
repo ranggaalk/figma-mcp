@@ -479,3 +479,33 @@ test("specPath refuses other files and bad specs without quoting their content",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("text inside a frame without auto layout is sized by its auto-resize mode", async () => {
+  const result = await server.call("build_design", {
+    spec: {
+      type: "frame",
+      name: "Free layout",
+      layout: "none",
+      width: 300,
+      height: 200,
+      children: [
+        { type: "text", text: "Hug both", x: 10, y: 10 },
+        { type: "text", text: "Fixed width, wraps onto more lines", x: 10, y: 40, width: 120 },
+        { type: "text", text: "Fixed box", x: 10, y: 120, width: 120, height: 40 },
+      ],
+    },
+  });
+  assert.equal(result.isError, undefined, textOf(result));
+  const frame = await node(jsonOf(result).root.id);
+  const [hug, fixedWidth, fixedBox] = frame.children;
+  assert.equal(hug.textAutoResize, "WIDTH_AND_HEIGHT");
+  assert.deepEqual([hug.x, hug.y], [10, 10]);
+  assert.equal(fixedWidth.textAutoResize, "HEIGHT");
+  assert.equal(fixedWidth.width, 120);
+  assert.equal(fixedBox.textAutoResize, "NONE");
+  assert.deepEqual([fixedBox.width, fixedBox.height], [120, 40]);
+
+  const top = await server.call("build_design", { spec: { type: "text", text: "On the page" } });
+  assert.equal(top.isError, undefined, textOf(top));
+  assert.equal((await node(jsonOf(top).root.id)).textAutoResize, "WIDTH_AND_HEIGHT");
+});
