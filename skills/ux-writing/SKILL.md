@@ -63,7 +63,7 @@ Interface text is part of the design. People read it to decide what to do next, 
 - Choose "Anda" or "kamu" and keep it everywhere; do not mix them.
 - Do not mix languages within a sentence. Keep established technical terms that users already say ("API key", "token", "endpoint") instead of forcing awkward translations.
 - Buttons use the base verb: "Simpan", "Buat key", "Isi saldo", "Hapus".
-- Indonesian text often runs longer than English. Design for about 30 % more length: let text hug or wrap rather than giving it a fixed width.
+- Indonesian text often runs longer than English. Design for about 30 % more length: let text hug or wrap rather than giving it a fixed width, and check with `preview_design` and `longerText: 30`.
 
 ## Copy that sounds machine-written
 
@@ -78,7 +78,7 @@ Remove these and say the concrete thing instead:
 
 ## Reviewing copy in a file
 
-1. `find_nodes` with types `["TEXT"]` and `withinNodeId` set to the screen. This lists every text with its id, layer path and content.
+1. `find_nodes` with types `["TEXT"]`, `fullText: true` and `withinNodeId` set to the screen. This lists every text with its id, layer path and content.
 2. Propose changes as a table:
 
    | Where | Current | Proposed | Why |
@@ -88,4 +88,5 @@ Remove these and say the concrete thing instead:
 3. Ask before applying. Then:
    - Plain text layers: `update_nodes` with `text`. Fonts are handled for you.
    - Text inside instances: set the component's text property (`props`) or override the layer (`texts`) with `update_nodes` on the instance.
+   - Many texts at once, a review by someone else, or a translation: `sync_copy` exports the screen's text to a JSON or CSV file and applies the edited file. With `copyName` the texts go into a copy of the screen, for another language.
 4. Check the result. Longer text can wrap or overflow, so read the `check` field and look at a screenshot.

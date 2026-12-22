@@ -12,6 +12,9 @@ import { createMockFigma } from "./mock-figma.mjs";
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
+/** Each test file has its own port; the offset lets two runners (Bun and Node) work at the same time. */
+export const testPort = (port) => port + Number(process.env.TEST_PORT_OFFSET ?? 0);
+
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function textOf(result) {

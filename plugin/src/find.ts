@@ -2,6 +2,7 @@
 
 import type { CommandParams } from "../../src/protocol";
 import { ensureAllPagesLoaded, pageOf } from "./library";
+import { MAX_TEXT_CHARS } from "./serialize";
 import { requireNode, round, type Json } from "./util";
 
 function pathOf(node: BaseNode): string {
@@ -56,7 +57,10 @@ export async function findNodes(params: CommandParams["find_nodes"]): Promise<Js
       const box = node.absoluteBoundingBox;
       if (box) Object.assign(out, { x: round(box.x), y: round(box.y), width: round(box.width), height: round(box.height) });
     }
-    if (node.type === "TEXT") out.characters = node.characters.length > 80 ? node.characters.slice(0, 80) + "…" : node.characters;
+    if (node.type === "TEXT") {
+      const max = params.fullText ? MAX_TEXT_CHARS : 80;
+      out.characters = node.characters.length > max ? node.characters.slice(0, max) + "…" : node.characters;
+    }
     return out;
   });
   const out: Json = { total: matches.length, nodes };

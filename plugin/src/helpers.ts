@@ -2,6 +2,7 @@
 
 import { buildDesign, updateNodes } from "./builder";
 import { resolveFont } from "./fonts";
+import { cloneInto } from "./layers";
 import { parseColor, solid } from "./paint";
 
 type NodeRef = BaseNode | string;
@@ -55,6 +56,29 @@ export async function refreshVariables(node: SceneNode): Promise<number> {
   return refreshed;
 }
 
+/** Adds an annotation (Dev Mode note) to a node, keeping the ones it has. */
+export async function addAnnotation(node: SceneNode, markdown: string, category: string | undefined, where: string): Promise<SceneNode> {
+  if (!("annotations" in node)) throw new Error(`${where}: ${node.type} nodes cannot carry annotations`);
+  if (typeof markdown !== "string" || markdown.trim() === "") throw new Error(`${where}: the note must be a non-empty string`);
+  const note: Record<string, unknown> = { labelMarkdown: markdown };
+  if (category !== undefined) {
+    const categories = await figma.annotations.getAnnotationCategoriesAsync();
+    const match = categories.filter((c) => c.label.toLowerCase() === String(category).toLowerCase())[0];
+    if (!match) {
+      throw new Error(`${where}: no annotation category "${category}". This file has: ${categories.map((c) => c.label).join(", ") || "none"}`);
+    }
+    note.categoryId = match.id;
+  }
+  const target_ = node as SceneNode & { annotations: ReadonlyArray<Record<string, unknown>> };
+  // Figma returns both `label` and `labelMarkdown` when reading, but accepts only one when writing.
+  const existing = (target_.annotations || []).map((a) => {
+    const { label, labelMarkdown, ...rest } = a as Record<string, unknown>;
+    return labelMarkdown ? { ...rest, labelMarkdown } : label ? { ...rest, label } : rest;
+  });
+  target_.annotations = [...existing, note];
+  return node;
+}
+
 export function createHelpers() {
   return {
     /** Builds a node tree from a spec (same format as build_design) and returns the root node. */
@@ -94,12 +118,8 @@ export function createHelpers() {
     async clone(target: NodeRef, options: { parent?: NodeRef; index?: number } = {}): Promise<SceneNode> {
       const source = await sceneNode(target, "h.clone");
       const parent = options.parent !== undefined ? await container(options.parent, "h.clone") : (source.parent as BaseNode & ChildrenMixin);
-      const copy = source.clone();
-      if (options.index !== undefined) parent.insertChild(options.index, copy);
-      else if (options.parent !== undefined) parent.appendChild(copy);
-      else parent.insertChild(parent.children.indexOf(source) + 1, copy);
-      await refreshVariables(copy);
-      return copy;
+      const index = options.index !== undefined || options.parent !== undefined ? options.index : parent.children.indexOf(source) + 1;
+      return cloneInto(source, parent, index);
     },
 
     /**
@@ -116,26 +136,7 @@ export function createHelpers() {
      * `category` is a category label such as "Development" or "Accessibility".
      */
     async annotate(target: NodeRef, markdown: string, category?: string): Promise<SceneNode> {
-      const node = await sceneNode(target, "h.annotate");
-      if (!("annotations" in node)) throw new Error(`h.annotate: ${node.type} nodes cannot carry annotations`);
-      if (typeof markdown !== "string" || markdown.trim() === "") throw new Error("h.annotate: the note must be a non-empty string");
-      const note: Record<string, unknown> = { labelMarkdown: markdown };
-      if (category !== undefined) {
-        const categories = await figma.annotations.getAnnotationCategoriesAsync();
-        const match = categories.filter((c) => c.label.toLowerCase() === String(category).toLowerCase())[0];
-        if (!match) {
-          throw new Error(`h.annotate: no annotation category "${category}". This file has: ${categories.map((c) => c.label).join(", ") || "none"}`);
-        }
-        note.categoryId = match.id;
-      }
-      const target_ = node as SceneNode & { annotations: ReadonlyArray<Record<string, unknown>> };
-      // Figma returns both `label` and `labelMarkdown` when reading, but accepts only one when writing.
-      const existing = (target_.annotations || []).map((a) => {
-        const { label, labelMarkdown, ...rest } = a as Record<string, unknown>;
-        return labelMarkdown ? { ...rest, labelMarkdown } : label ? { ...rest, label } : rest;
-      });
-      target_.annotations = [...existing, note];
-      return node;
+      return addAnnotation(await sceneNode(target, "h.annotate"), markdown, category, "h.annotate");
     },
 
     /** `[SolidPaint]` from "#RRGGBB", "#RRGGBBAA" or "rgb(…)", ready for `fills` or `strokes`. */

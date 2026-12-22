@@ -1,21 +1,10 @@
 // Reading image files for place_image.
 
 import { readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, extname, resolve } from "node:path";
+import { basename, extname } from "node:path";
+import { normalizePath } from "./files.js";
 
 const MAX_BYTES = 20 * 1024 * 1024;
-
-/** Accepts ~/…, relative paths, and Windows paths such as C:\Users\me\logo.png (read through /mnt/c under WSL). */
-export function normalizeImagePath(input: string): string {
-  let path = input.trim();
-  const windows = /^([a-zA-Z]):[\\/](.*)$/.exec(path);
-  if (windows && process.platform !== "win32") {
-    path = `/mnt/${windows[1].toLowerCase()}/${windows[2].replace(/\\/g, "/")}`;
-  }
-  if (path === "~" || path.startsWith("~/")) path = homedir() + path.slice(1);
-  return resolve(path);
-}
 
 function imageType(bytes: Buffer): string | undefined {
   if (bytes.length > 8 && bytes.readUInt32BE(0) === 0x89504e47) return "PNG";
@@ -25,7 +14,7 @@ function imageType(bytes: Buffer): string | undefined {
 }
 
 export async function readImageFile(input: string): Promise<{ base64: string; name: string; type: string; path: string }> {
-  const path = normalizeImagePath(input);
+  const path = normalizePath(input);
   let info;
   try {
     info = await stat(path);

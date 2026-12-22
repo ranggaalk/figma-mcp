@@ -119,6 +119,10 @@ export function createMockFigma(options = {}) {
 
   // --------------------------------------------------------------- nodes
   const isAutoLayout = (node) => !!node && typeof node._p?.layoutMode === "string" && node._p.layoutMode !== "NONE";
+  const insideInstance = (node) => {
+    for (let up = node._parent; up; up = up._parent) if (up.type === "INSTANCE") return true;
+    return false;
+  };
   const isFrameLike = (node) => ["FRAME", "COMPONENT", "COMPONENT_SET", "INSTANCE"].includes(node.type);
 
   function set(node, key, value) {
@@ -159,8 +163,14 @@ export function createMockFigma(options = {}) {
       set(this, "name", String(value));
     },
     remove() {
+      if (insideInstance(this)) throw new Error("in remove: Removing this node is not allowed");
       const parent = this._parent;
       const index = parent ? parent._children.indexOf(this) : -1;
+      if (parent && isAutoLayout(parent) && parent._children.length === 1) {
+        const { width, height } = parent;
+        set(parent, "w", width);
+        set(parent, "h", height);
+      }
       if (parent) parent._children.splice(index, 1);
       this._parent = null;
       markRemoved(this, true);
@@ -199,8 +209,12 @@ export function createMockFigma(options = {}) {
     },
     insertChild(index, child) {
       if (child === this) throw new Error("Cannot append a node to itself");
+      if (this.type === "INSTANCE" || insideInstance(this)) throw new Error("in insertChild: Cannot move node. New parent is an instance or is inside of an instance");
+      if (insideInstance(child)) throw new Error("in insertChild: Cannot move node. Node is inside of an instance");
       const oldParent = child._parent;
       const oldIndex = oldParent ? oldParent._children.indexOf(child) : -1;
+      // Found in Figma: within the same parent, the index counts the moving layer too.
+      if (oldParent === this && oldIndex < index) index--;
       if (oldParent) oldParent._children.splice(oldIndex, 1);
       this._children.splice(Math.min(index, this._children.length), 0, child);
       child._parent = this;
@@ -344,6 +358,10 @@ export function createMockFigma(options = {}) {
           out[key] = paints.filter((p) => p.boundVariables?.color).map((p) => p.boundVariables.color);
         }
       }
+      const effects = (this._p.effects ?? []).flatMap((effect) => Object.values(effect.boundVariables ?? {}));
+      if (effects.length) out.effects = effects;
+      // Observed in Figma: text fields hold a list, one per differently bound range.
+      for (const [key, alias] of Object.entries(this._p.textBound ?? {})) out[key] = [alias];
       return out;
     },
     setBoundVariable(field, variable) {
@@ -358,7 +376,7 @@ export function createMockFigma(options = {}) {
       if (v.resolvedType !== "FLOAT") throw new Error(`in setBoundVariable: field "${field}" needs a FLOAT variable, got ${v.resolvedType}`);
       if (!(field in this) && !field.endsWith("Radius")) throw new Error(`in setBoundVariable: node does not have field "${field}"`);
       const value = Object.values(v.valuesByMode)[0];
-      if (field.startsWith("padding") || field === "itemSpacing" || field === "counterAxisSpacing") set(this, field, value);
+      if (field.startsWith("padding") || ["itemSpacing", "counterAxisSpacing", "gridColumnGap", "gridRowGap"].includes(field)) set(this, field, value);
       else if (field.endsWith("Radius")) set(this, field, value);
       set(this, "bound", { ...(this._p.bound ?? {}), [field]: { type: "VARIABLE_ALIAS", id: v.id } });
     },
@@ -391,6 +409,9 @@ export function createMockFigma(options = {}) {
     async exportAsync(settings) {
       stats.lastExport = settings;
       if (options.exportImpl) return options.exportImpl(this, settings);
+      if (settings?.format === "SVG") return new Uint8Array(Buffer.from(svgOf(this)));
+      if (settings?.format === "PDF") return new Uint8Array(Buffer.from("%PDF-1.4 mock"));
+      if (settings?.format === "JPG") return new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
       return new Uint8Array(PNG_1X1);
     },
     async setEffectStyleIdAsync(id) {
@@ -400,9 +421,64 @@ export function createMockFigma(options = {}) {
       set(this, "effectStyleId", id);
     },
     clone() {
-      const copy = cloneNode(this);
+      const copy = created(onPage(cloneNode(this)));
       copy._freshClone = true;
       return copy;
+    },
+    // ---- prototype, Dev Mode and code
+    get reactions() {
+      return clone(this._p.reactions ?? []);
+    },
+    async setReactionsAsync(reactions) {
+      for (const reaction of reactions) checkReaction(this, reaction);
+      set(this, "reactions", clone(reactions));
+    },
+    async getDevResourcesAsync() {
+      // Observed in Figma: some plans refuse this, with a string instead of an Error.
+      if (options.devResources === false) throw "in getDevResourcesAsync: Request failed with status 403";
+      return clone(this._p.devResources ?? []);
+    },
+    async addDevResourceAsync(url, name) {
+      if (options.devResources === false) throw "in addDevResourceAsync: Request failed with status 403";
+      this._p.devResources = [...(this._p.devResources ?? []), { url, name, nodeId: this.id }];
+    },
+    async getCSSAsync() {
+      return cssOf(this);
+    },
+    get componentPropertyReferences() {
+      return clone(this._p.propRefs ?? null);
+    },
+    set componentPropertyReferences(value) {
+      if (insideInstance(this)) throw new Error("in set_componentPropertyReferences: Cannot set on a layer inside an instance");
+      let owner = this._parent;
+      while (owner && owner.type !== "COMPONENT") owner = owner._parent;
+      if (!owner) throw new Error("in set_componentPropertyReferences: Can only set component property references on a symbol sublayer");
+      const defs = (owner._parent?.type === "COMPONENT_SET" ? owner._parent : owner)._p.defs ?? {};
+      for (const [field, name] of Object.entries(value ?? {})) {
+        if (!defs[name]) throw new Error(`in set_componentPropertyReferences: Could not find a component property with name: '${name}'`);
+        const type = { characters: "TEXT", visible: "BOOLEAN", mainComponent: "INSTANCE_SWAP" }[field];
+        if (defs[name].type !== type) throw new Error(`in set_componentPropertyReferences: "${name}" is not a ${type} property`);
+      }
+      set(this, "propRefs", clone(value));
+    },
+    // ---- as a child of a grid
+    get gridColumnSpan() {
+      return this._p.columnSpan ?? 1;
+    },
+    set gridColumnSpan(value) {
+      setSpan(this, "columnSpan", value);
+    },
+    get gridRowSpan() {
+      return this._p.rowSpan ?? 1;
+    },
+    set gridRowSpan(value) {
+      setSpan(this, "rowSpan", value);
+    },
+    get gridRowAnchorIndex() {
+      return gridCell(this)?.row ?? -1;
+    },
+    get gridColumnAnchorIndex() {
+      return gridCell(this)?.column ?? -1;
     },
     get constraints() {
       return clone(this._p.constraints ?? { horizontal: "MIN", vertical: "MIN" });
@@ -524,6 +600,10 @@ export function createMockFigma(options = {}) {
     "primaryAxisAlignItems",
     "counterAxisAlignItems",
     "clipsContent",
+    "gridColumnGap",
+    "gridRowGap",
+    "gridItemsPositioning",
+    "gridAutoTracks",
   ]);
   Object.defineProperties(FrameProto, Object.getOwnPropertyDescriptors({
     get layoutMode() {
@@ -541,10 +621,59 @@ export function createMockFigma(options = {}) {
         set(this, "h", size.v);
         if (this._p.sizingH === "HUG") set(this, "sizingH", "FIXED");
         if (this._p.sizingV === "HUG") set(this, "sizingV", "FIXED");
+      } else if (value === "GRID") {
+        // Found in Figma: a grid starts with both axes fixed, whatever they were.
+        for (const [axis, side] of [["sizingH", "w"], ["sizingV", "h"]]) {
+          if (this._p[axis] !== "HUG") continue;
+          set(this, side, axis === "sizingH" ? size.h : size.v);
+          set(this, axis, "FIXED");
+        }
+      } else if (before === "GRID" && value === "VERTICAL") {
+        // Found in Figma: the axes trade places.
+        const [h, v] = [this._p.sizingH, this._p.sizingV];
+        set(this, "sizingH", v);
+        set(this, "sizingV", h);
+        set(this, "h", size.v);
       } else if (before === "NONE") {
         // Turning on auto layout makes the primary axis hug, the counter axis stays fixed.
         set(this, value === "HORIZONTAL" ? "sizingH" : "sizingV", "HUG");
       }
+    },
+    get gridColumnSizes() {
+      return this._p.gridColumns;
+    },
+    get gridRowSizes() {
+      return Array.from({ length: gridRowCount(this) }, (_, i) => (this._p.gridRows[i] ??= { type: "FLEX" }));
+    },
+    get gridColumnCount() {
+      return this._p.gridColumns.length;
+    },
+    set gridColumnCount(count) {
+      set(this, "gridColumns", Array.from({ length: count }, (_, i) => this._p.gridColumns[i] ?? { type: "FLEX" }));
+    },
+    get gridRowCount() {
+      return gridRowCount(this);
+    },
+    set gridRowCount(count) {
+      if (this._p.gridAutoTracks === "ROWS") throw new Error("in set_gridRowCount: rows are managed automatically");
+      set(this, "gridRows", Array.from({ length: count }, (_, i) => this._p.gridRows[i] ?? { type: "FLEX" }));
+    },
+    appendChildAt(child, row, column) {
+      if (this._p.layoutMode !== "GRID") throw new Error("in appendChildAt: This node is not a grid");
+      if (this._p.gridItemsPositioning !== "MANUAL") throw new Error("in appendChildAt: Cannot place children in a grid whose items flow");
+      if (row >= gridRowCount(this) || column >= this._p.gridColumns.length) throw new Error("in appendChildAt: Cell is outside the grid");
+      if (gridCells(this).some((c) => covers(c, row, column))) throw new Error("in appendChildAt: Cell is already occupied");
+      set(child, "cell", { row, column });
+      this.appendChild(child);
+    },
+    get devStatus() {
+      return clone(this._p.devStatus ?? null);
+    },
+    set devStatus(value) {
+      if (this._parent?.type !== "PAGE" && this._parent?.type !== "SECTION") throw new Error("in set_devStatus: Can only set devStatus on top level nodes or nodes in a section");
+      set(this, "devStatus", clone(value));
+      // Found in Figma: this ends the undo step, with everything done before it.
+      commitUndo();
     },
     get primaryAxisSizingMode() {
       return this._p[this._p.layoutMode === "HORIZONTAL" ? "sizingH" : "sizingV"] === "HUG" ? "AUTO" : "FIXED";
@@ -592,14 +721,19 @@ export function createMockFigma(options = {}) {
       }
       return clone(this._p.defs ?? {});
     },
-    addComponentProperty(name, type, defaultValue) {
+    addComponentProperty(name, type, defaultValue, extra) {
       const fullName = type === "VARIANT" ? name : `${name}#${counter++}:0`;
       const owner = this._parent?.type === "COMPONENT_SET" ? this._parent : this;
-      set(owner, "defs", { ...(owner._p.defs ?? {}), [fullName]: { type, defaultValue } });
+      set(owner, "defs", { ...(owner._p.defs ?? {}), [fullName]: { type, defaultValue, ...(extra ?? {}) } });
+      // Found in Figma: this ends the undo step, as with devStatus.
+      commitUndo();
       return fullName;
     },
     createInstance() {
       return createInstanceOf(this);
+    },
+    async getInstancesAsync() {
+      return root.findAll((node) => node.type === "INSTANCE" && node._p.main === this);
     },
   }));
 
@@ -617,10 +751,11 @@ export function createMockFigma(options = {}) {
     set description(value) {
       set(this, "description", value);
     },
-    addComponentProperty(name, type, defaultValue) {
+    addComponentProperty(name, type, defaultValue, extra) {
       if (type === "VARIANT") throw new Error("in addComponentProperty: variant properties come from variant names");
       const fullName = `${name}#${counter++}:0`;
-      set(this, "defs", { ...(this._p.defs ?? {}), [fullName]: { type, defaultValue } });
+      set(this, "defs", { ...(this._p.defs ?? {}), [fullName]: { type, defaultValue, ...(extra ?? {}) } });
+      commitUndo();
       return fullName;
     },
     get defaultVariant() {
@@ -679,11 +814,48 @@ export function createMockFigma(options = {}) {
           return Object.keys(variant).every((k) => v[k] === variant[k]);
         });
         if (!match) throw new Error(`in setProperties: Unable to find a variant with those property values: ${JSON.stringify(variant)}`);
-        set(this, "main", match);
+        if (match !== main) switchMain(this, match);
       }
       set(this, "propValues", values);
+      for (const [key, value] of Object.entries(props)) {
+        for (const layer of this.findAll((n) => Object.values(n._p.propRefs ?? {}).includes(key))) {
+          if (layer._p.propRefs.characters === key) layer.characters = value;
+          if (layer._p.propRefs.visible === key) layer.visible = value;
+        }
+      }
+    },
+    swapComponent(component) {
+      if (component?.type !== "COMPONENT") throw new Error("in swapComponent: Expected a component");
+      switchMain(this, component);
+      set(this, "propValues", {});
     },
   }));
+
+  /** Shows another component; texts that were changed carry over to layers with the same name. */
+  function switchMain(instance, main) {
+    const before = { main: instance._p.main, children: instance._children, w: instance._p.w, h: instance._p.h };
+    const original = (name) => before.main.findOne((n) => n.type === "TEXT" && n._p.name === name)?._p.characters;
+    const changed = instance.findAll((n) => n.type === "TEXT" && original(n._p.name) !== undefined && original(n._p.name) !== n._p.characters);
+    const fresh = cloneNode(main, "I" + instance.id);
+    nodes.delete(fresh.id);
+    for (const child of before.children) markRemoved(child, true);
+    instance._children = fresh._children;
+    for (const child of instance._children) child._parent = instance;
+    Object.assign(instance._p, { main, w: main._p.w, h: main._p.h });
+    record(() => {
+      for (const child of instance._children) markRemoved(child, true);
+      instance._children = before.children;
+      for (const child of before.children) markRemoved(child, false);
+      Object.assign(instance._p, { main: before.main, w: before.w, h: before.h });
+    });
+    for (const old of changed) {
+      const target = instance.findOne((n) => n.type === "TEXT" && n._p.name === old._p.name);
+      if (target) {
+        target._p.characters = old._p.characters;
+        target._charFonts = Array.from(old._p.characters, () => clone(target._charFonts[0] ?? target._p.fontName));
+      }
+    }
+  }
 
   const TextProto = Object.create(GeometryProto);
   Object.defineProperties(TextProto, Object.getOwnPropertyDescriptors({
@@ -699,6 +871,40 @@ export function createMockFigma(options = {}) {
       record(() => {
         this._charFonts = old;
       });
+      // Observed in Figma: the text of an instance and its text property are one thing.
+      const property = this._p.propRefs?.characters;
+      if (property) {
+        let up = this._parent;
+        while (up && up.type !== "INSTANCE") up = up._parent;
+        if (up) set(up, "propValues", { ...(up._p.propValues ?? {}), [property]: String(value) });
+      }
+    },
+    getStyledTextSegments(fields, start = 0, end = this._p.characters.length) {
+      const at = (i) => ({
+        fontName: clone(this._charFonts[i] ?? this._p.fontName),
+        fontSize: this._rangeSizes.findLast((r) => r.start <= i && r.end > i)?.size ?? this._p.fontSize,
+        fills: clone(this._rangeFills.findLast((r) => r.start <= i && r.end > i)?.paints ?? this._p.fills),
+        textDecoration: this._p.textDecoration,
+        textStyleId: this.textStyleId,
+        fillStyleId: this.fillStyleId,
+        boundVariables: clone(this._p.textBound ?? {}),
+      });
+      const out = [];
+      for (let i = start; i < end; i++) {
+        const all = at(i);
+        const own = Object.fromEntries(fields.map((field) => [field, all[field]]));
+        const last = out.at(-1);
+        const { characters: _c, start: _s, end: _e, ...previous } = last ?? {};
+        if (last && JSON.stringify(previous) === JSON.stringify(own)) {
+          last.characters += this._p.characters[i];
+          last.end = i + 1;
+        } else out.push({ characters: this._p.characters[i], start: i, end: i + 1, ...own });
+      }
+      return out;
+    },
+    setRangeBoundVariable(start, end, field, variable) {
+      requireTextFonts(this, "setRangeBoundVariable");
+      set(this, "textBound", { ...(this._p.textBound ?? {}), [field]: { type: "VARIABLE_ALIAS", id: variable.id } });
     },
     get fontName() {
       const keys = new Set(this._charFonts.map(fontKey));
@@ -841,8 +1047,19 @@ export function createMockFigma(options = {}) {
       stats.lastExport = settings;
       return new Uint8Array(PNG_1X1);
     },
-    on() {},
-    off() {},
+    get flowStartingPoints() {
+      return clone(this._p.flowStartingPoints ?? []);
+    },
+    set flowStartingPoints(value) {
+      for (const { nodeId } of value) if (nodes.get(nodeId)?._parent !== this) throw new Error("in set_flowStartingPoints: Expected top level nodes");
+      set(this, "flowStartingPoints", clone(value));
+    },
+    on(event, callback) {
+      ((this._listeners ??= {})[event] ??= []).push(callback);
+    },
+    off(event, callback) {
+      if (this._listeners?.[event]) this._listeners[event] = this._listeners[event].filter((cb) => cb !== callback);
+    },
   }));
 
   const DocumentProto = Object.create(BaseProto);
@@ -896,6 +1113,12 @@ export function createMockFigma(options = {}) {
       primaryAxisAlignItems: "MIN",
       counterAxisAlignItems: "MIN",
       clipsContent: true,
+      gridColumnGap: 0,
+      gridRowGap: 0,
+      gridItemsPositioning: "MANUAL",
+      gridAutoTracks: "NONE",
+      gridColumns: [{ type: "FLEX" }, { type: "FLEX" }],
+      gridRows: [{ type: "FLEX" }, { type: "FLEX" }],
     });
   }
 
@@ -965,6 +1188,7 @@ export function createMockFigma(options = {}) {
     const copy = makeNode(proto, source.type, { id: idPrefix ? `${idPrefix};${source.id}` : undefined });
     copy._p = structuredClone({ ...source._p, main: undefined });
     if (source._p.main) copy._p.main = source._p.main;
+    if (source.type === "COMPONENT" && !idPrefix) copy._p.key = newKey();
     if (source.type === "TEXT") {
       copy._charFonts = clone(source._charFonts);
       copy._rangeFills = clone(source._rangeFills);
@@ -1014,9 +1238,159 @@ export function createMockFigma(options = {}) {
     initFrame(node);
     node._p.key = newKey();
     node._p.defs = {};
+    created(node);
     parent.appendChild(node);
     for (const component of components) node.appendChild(component);
-    return created(node);
+    return node;
+  }
+
+  function createComponentFromNode(source) {
+    if (!["FRAME", "GROUP"].includes(source.type)) throw new Error(`in createComponentFromNode: Cannot create a component from a ${source.type}`);
+    if (insideInstance(source)) throw new Error("in createComponentFromNode: Cannot create a component from a node inside an instance");
+    const parent = source._parent;
+    const index = parent._children.indexOf(source);
+    const node = makeNode(ComponentProto, "COMPONENT", { name: source._p.name });
+    node._children = [];
+    initFrame(node);
+    Object.assign(node._p, structuredClone(source._p), { key: newKey(), defs: {} });
+    created(node);
+    parent.insertChild(index, node);
+    for (const child of [...source._children]) node.appendChild(child);
+    source.remove();
+    return node;
+  }
+
+  // ------------------------------------------------------------- prototype
+  /** The combinations real Figma was seen to refuse. It rejects with a string, not an Error. */
+  function checkReaction(node, { trigger, actions }) {
+    const refuse = (why) => {
+      throw `in setReactionsAsync: ${why}`;
+    };
+    const top = (n) => {
+      let current = n;
+      while (current._parent && current._parent.type !== "PAGE") current = current._parent;
+      return current;
+    };
+    if (trigger.type === "ON_DRAG") refuse("Invalid trigger ON_DRAG");
+    for (const action of actions) {
+      if (action.type === "BACK" && trigger.type !== "ON_CLICK") refuse("Invalid action BACK for this trigger");
+      if (action.type !== "NODE") continue;
+      const target = nodes.get(action.destinationId);
+      if (!target) refuse("Destination does not exist");
+      if (["NAVIGATE", "OVERLAY", "SWAP"].includes(action.navigation)) {
+        if (target._parent.type !== "PAGE") refuse("Reaction destination must be a top level frame");
+        if (top(node) === target) refuse("Reaction destination cannot be the frame of its source");
+      }
+      if (action.navigation === "SCROLL_TO" && top(target)._p.overflowDirection === undefined) refuse("Destination is not in a scrolling frame");
+      if (action.navigation === "OVERLAY" && ["PUSH", "SLIDE_IN", "SLIDE_OUT", "SMART_ANIMATE"].includes(action.transition?.type)) refuse("Invalid transition for an overlay");
+    }
+  }
+
+  // ------------------------------------------------------- CSS and SVG
+  const hexOf = ({ r, g, b }) => "#" + [r, g, b].map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("").toUpperCase();
+  function cssPaint(paint) {
+    const variable = paint.boundVariables?.color && variables.get(paint.boundVariables.color.id);
+    if (!variable) return hexOf(paint.color);
+    return variable.codeSyntax.WEB ?? `var(--${variable.name.replace(/[^\w]+/g, "-")}, ${hexOf(paint.color)})`;
+  }
+  function cssOf(node) {
+    const out = {};
+    const p = node._p;
+    if (isAutoLayout(node)) {
+      out.display = p.layoutMode === "GRID" ? "inline-grid" : "inline-flex";
+      if (p.layoutMode === "VERTICAL") out["flex-direction"] = "column";
+      if (p.paddingTop || p.paddingLeft) out.padding = `${p.paddingTop}px ${p.paddingLeft}px`;
+      if (p.itemSpacing) out.gap = `${p.itemSpacing}px`;
+    } else {
+      out.width = `${node.width}px`;
+      out.height = `${node.height}px`;
+    }
+    const fill = (p.fills ?? []).find((paint) => paint.type === "SOLID" && paint.visible !== false);
+    if (fill) out[node.type === "TEXT" ? "color" : "background"] = cssPaint(fill);
+    if (node.type === "TEXT") {
+      out["font-family"] = p.fontName.family;
+      out["font-size"] = `${p.fontSize}px`;
+    }
+    return out;
+  }
+  function svgOf(node) {
+    const shapes = [];
+    const visit = (n) => {
+      const color = (paints) => (paints?.[0]?.type === "SOLID" ? hexOf(paints[0].color) : "none");
+      if (!n._children) shapes.push(`<path d="M0 0H${n.width}V${n.height}Z" fill="${color(n._p.fills)}"${n._p.strokes?.length ? ` stroke="${color(n._p.strokes)}"` : ""}/>`);
+      for (const child of n._children ?? []) visit(child);
+    };
+    visit(node);
+    return `<svg width="${node.width}" height="${node.height}" viewBox="0 0 ${node.width} ${node.height}" fill="none" xmlns="http://www.w3.org/2000/svg">\n${shapes.join("\n")}\n</svg>\n`;
+  }
+
+  // ------------------------------------------------------------------ grid
+  /**
+   * Cells of a grid's children. Items flow row by row, or sit where appendChildAt put
+   * them. As seen in Figma, a flowing item whose span does not fit is not moved on.
+   */
+  function gridCells(grid) {
+    const kids = flowChildren(grid);
+    const size = (c) => ({ wide: c._p.columnSpan ?? 1, tall: c._p.rowSpan ?? 1 });
+    if (grid._p.gridItemsPositioning === "MANUAL") {
+      return kids.map((child, i) => ({ child, ...(child._p.cell ?? { row: Math.floor(i / grid._p.gridColumns.length), column: i % grid._p.gridColumns.length }), ...size(child) }));
+    }
+    const out = [];
+    let row = 0;
+    let column = 0;
+    for (const child of kids) {
+      const { wide, tall } = size(child);
+      while (column >= grid._p.gridColumns.length || out.some((c) => covers(c, row, column))) {
+        column++;
+        if (column >= grid._p.gridColumns.length) {
+          column = 0;
+          row++;
+        }
+      }
+      out.push({ child, row, column, wide, tall });
+      column += wide;
+    }
+    return out;
+  }
+  const covers = (cell, row, column) => row >= cell.row && row < cell.row + cell.tall && column >= cell.column && column < cell.column + cell.wide;
+  const gridCell = (node) => (node._parent?._p.layoutMode === "GRID" ? gridCells(node._parent).find((c) => c.child === node) : undefined);
+  function gridRowCount(grid) {
+    if (grid._p.gridAutoTracks !== "ROWS") return grid._p.gridRows.length;
+    return Math.max(1, ...gridCells(grid).map((c) => c.row + c.tall));
+  }
+  function setSpan(node, key, value) {
+    const grid = node._parent;
+    const where = `in set_grid${key === "columnSpan" ? "Column" : "Row"}Span`;
+    if (grid?._p.layoutMode !== "GRID") throw new Error(`${where}: Node is not a child of a grid`);
+    const cell = gridCell(node);
+    const next = { ...cell, [key === "columnSpan" ? "wide" : "tall"]: value };
+    if (next.column + next.wide > grid._p.gridColumns.length) throw new Error(`${where}: Span goes past the last column`);
+    if (next.row + next.tall > gridRowCount(grid)) throw new Error(`${where}: Span goes past the last row`);
+    for (const other of gridCells(grid)) {
+      if (other.child === node) continue;
+      for (let r = next.row; r < next.row + next.tall; r++) for (let c = next.column; c < next.column + next.wide; c++) if (covers(other, r, c)) throw new Error(`${where}: Cells are already occupied`);
+    }
+    set(node, key, value);
+  }
+  function gridTracks(grid, axis, guard) {
+    const cells = gridCells(grid);
+    const tracks = axis === "h" ? grid._p.gridColumns : Array.from({ length: gridRowCount(grid) }, (_, i) => grid._p.gridRows[i] ?? { type: "FLEX" });
+    const gap = axis === "h" ? grid._p.gridColumnGap : grid._p.gridRowGap;
+    const hugs = (axis === "h" ? grid._p.sizingH : grid._p.sizingV) === "HUG";
+    const [start, span] = axis === "h" ? ["column", "wide"] : ["row", "tall"];
+    const sizes = tracks.map((track, i) => {
+      if (track.type === "FIXED") return track.value;
+      if (track.type === "FLEX" && !hugs) return undefined;
+      const own = cells.filter((c) => c[start] === i && c[span] === 1);
+      return Math.max(0, ...own.map(({ child }) => ((axis === "h" ? child._p.sizingH : child._p.sizingV) === "FILL" ? (axis === "h" ? child._p.w : child._p.h) : computeSize(child, axis, guard))));
+    });
+    const flexible = sizes.filter((size) => size === undefined).length;
+    if (flexible) {
+      const used = sizes.reduce((sum, size) => sum + (size ?? 0), 0) + gap * (tracks.length - 1);
+      const share = Math.max(0.01, (computeSize(grid, axis, guard) - padding(grid, axis) - used) / flexible);
+      return { sizes: sizes.map((size) => size ?? share), gap };
+    }
+    return { sizes, gap };
   }
 
   // ---------------------------------------------------------------- layout
@@ -1052,6 +1426,12 @@ export function createMockFigma(options = {}) {
     const parent = node._parent;
     if (sizing === "FILL" && parent && isAutoLayout(parent) && !guard.has(parent)) {
       guard.add(node);
+      if (parent._p.layoutMode === "GRID") {
+        const cell = gridCell(node);
+        const { sizes, gap } = gridTracks(parent, axis, guard);
+        const [from, count] = axis === "h" ? [cell.column, cell.wide] : [cell.row, cell.tall];
+        return sizes.slice(from, from + count).reduce((a, b) => a + b, 0) + gap * (count - 1);
+      }
       const parentSize = computeSize(parent, axis, guard);
       const inner = parentSize - padding(parent, axis);
       if (primaryAxis(parent) !== axis) return Math.max(0.01, inner);
@@ -1063,11 +1443,17 @@ export function createMockFigma(options = {}) {
       const gaps = parent._p.itemSpacing * Math.max(0, siblings.length - 1);
       return Math.max(0.01, (inner - used - gaps) / fills.length);
     }
+    // Observed in Figma: an empty auto-layout frame keeps the size it had last.
+    if (sizing === "HUG" && isAutoLayout(node) && flowChildren(node).length === 0) return stored;
     if (sizing === "HUG") {
       if (node.type === "TEXT") {
         if (axis === "h") return textNaturalSize(node).width;
         const wrap = node._p.sizingH === "HUG" ? undefined : computeSize(node, "h", guard);
         return textNaturalSize(node, wrap).height;
+      }
+      if (node._p.layoutMode === "GRID") {
+        const { sizes, gap } = gridTracks(node, axis, guard);
+        return sizes.reduce((a, b) => a + b, 0) + gap * Math.max(0, sizes.length - 1) + padding(node, axis);
       }
       if (isAutoLayout(node)) {
         const kids = flowChildren(node);
@@ -1094,6 +1480,15 @@ export function createMockFigma(options = {}) {
     const parent = node._parent;
     if (!parent || !isAutoLayout(parent) || node._p.layoutPositioning === "ABSOLUTE" || parent.type === "PAGE") {
       return { x: node._p.x, y: node._p.y };
+    }
+    if (parent._p.layoutMode === "GRID") {
+      const cell = gridCell(node);
+      if (!cell) return { x: node._p.x, y: node._p.y };
+      const before = (axis, count) => {
+        const { sizes, gap } = gridTracks(parent, axis, new Set());
+        return sizes.slice(0, count).reduce((a, b) => a + b + gap, 0);
+      };
+      return { x: parent._p.paddingLeft + before("h", cell.column), y: parent._p.paddingTop + before("v", cell.row) };
     }
     const axis = primaryAxis(parent);
     const counter = axis === "h" ? "v" : "h";
@@ -1161,6 +1556,31 @@ export function createMockFigma(options = {}) {
   }
 
   // ------------------------------------------------------- styles & vars
+  /** Styles, collections and variables: every assignment can be undone, like on nodes. */
+  function undoable(object, check) {
+    return new Proxy(object, {
+      set(target, key, value) {
+        check?.(target, key, value);
+        const old = target[key];
+        target[key] = clone(value);
+        record(() => {
+          target[key] = old;
+        });
+        return true;
+      },
+    });
+  }
+  function register(map, item) {
+    map.set(item.id, item);
+    record(() => map.delete(item.id));
+    return item;
+  }
+  function unregister(map, item) {
+    map.delete(item.id);
+    record(() => map.set(item.id, item));
+  }
+  const STYLE_FIELDS = { PAINT: ["fillStyleId", "strokeStyleId"], TEXT: ["textStyleId"], EFFECT: ["effectStyleId"] };
+
   function makeStyle(type, name, props) {
     const style = {
       id: `S:${newKey()},${counter++}:0`,
@@ -1173,12 +1593,26 @@ export function createMockFigma(options = {}) {
       async getPublishStatusAsync() {
         return props.publishStatus ?? "UNPUBLISHED";
       },
+      async getStyleConsumersAsync() {
+        return root
+          .findAll((node) => STYLE_FIELDS[type].some((field) => node._p[field] === this.id))
+          .map((node) => ({ node, fields: STYLE_FIELDS[type].filter((field) => node._p[field] === this.id) }));
+      },
+      setBoundVariable(field, variable) {
+        this.boundVariables = { ...(this.boundVariables ?? {}), [field]: { type: "VARIABLE_ALIAS", id: variable.id } };
+      },
       remove() {
-        styles.delete(this.id);
+        unregister(styles, this);
       },
     };
-    styles.set(style.id, style);
-    return style;
+    const needsFont = ["fontName", "fontSize", "lineHeight", "letterSpacing"];
+    return register(
+      styles,
+      undoable(style, (target, key, value) => {
+        if (type !== "TEXT" || !needsFont.includes(key)) return;
+        requireFont(key === "fontName" ? value : target.fontName, `set_${key}`);
+      }),
+    );
   }
 
   function makeCollection(name, props = {}) {
@@ -1192,24 +1626,26 @@ export function createMockFigma(options = {}) {
       remote: false,
       ...props,
       renameMode(id, newName) {
-        const mode = this.modes.find((m) => m.modeId === id);
-        if (!mode) throw new Error(`in renameMode: no mode ${id}`);
-        mode.name = newName;
+        if (!this.modes.some((m) => m.modeId === id)) throw new Error(`in renameMode: no mode ${id}`);
+        this.modes = this.modes.map((m) => (m.modeId === id ? { ...m, name: newName } : m));
       },
       addMode(modeName) {
         // Observed in Figma on plans with a mode limit.
         const maxModes = options.maxModes ?? Infinity;
         if (this.modes.length >= maxModes) throw new Error(`in addMode: Limited to ${maxModes} modes only`);
         const id = `${counter++}:0`;
-        this.modes.push({ modeId: id, name: modeName });
+        // A new mode starts with the values of the default one.
+        for (const variable of variables.values()) {
+          if (variable.variableCollectionId === this.id) variable.valuesByMode = { ...variable.valuesByMode, [id]: variable.valuesByMode[this.defaultModeId] };
+        }
+        this.modes = [...this.modes, { modeId: id, name: modeName }];
         return id;
       },
       remove() {
-        collections.delete(this.id);
+        unregister(collections, this);
       },
     };
-    collections.set(collection.id, collection);
-    return collection;
+    return register(collections, undoable(collection));
   }
 
   function makeVariable(name, collection, resolvedType, props = {}) {
@@ -1219,20 +1655,29 @@ export function createMockFigma(options = {}) {
       name,
       resolvedType,
       variableCollectionId: collection.id,
-      valuesByMode: {},
+      // Observed in Figma: a new variable has a value in every mode from the start.
+      valuesByMode: Object.fromEntries(
+        collection.modes.map((m) => [m.modeId, { COLOR: { r: 1, g: 1, b: 1, a: 1 }, FLOAT: 0, STRING: "", BOOLEAN: false }[resolvedType]]),
+      ),
+      description: "",
+      scopes: ["ALL_SCOPES"],
+      codeSyntax: {},
       remote: props.remote === true,
       setValueForMode(modeId, value) {
-        this.valuesByMode[modeId] = clone(value);
+        if (!collections.get(this.variableCollectionId).modes.some((m) => m.modeId === modeId)) throw new Error(`in setValueForMode: no mode ${modeId}`);
+        this.valuesByMode = { ...this.valuesByMode, [modeId]: clone(value) };
+      },
+      setVariableCodeSyntax(platform, value) {
+        this.codeSyntax = { ...this.codeSyntax, [platform]: value };
       },
       resolveForConsumer(node) {
         return { value: clone(resolveFor(this, node)), resolvedType: this.resolvedType };
       },
       remove() {
-        variables.delete(this.id);
+        unregister(variables, this);
       },
     };
-    variables.set(variable.id, variable);
-    return variable;
+    return register(variables, undoable(variable));
   }
 
   /** The mode a node uses for a collection: the nearest explicit one, else the collection's default. */
@@ -1321,7 +1766,7 @@ export function createMockFigma(options = {}) {
     },
     off() {},
     ui: { onmessage: null, postMessage() {} },
-    viewport: { scrollAndZoomIntoView() {}, center: { x: 0, y: 0 }, zoom: 1 },
+    viewport: { scrollAndZoomIntoView: (shown) => (stats.shown = shown.map((n) => n.id)), center: { x: 0, y: 0 }, zoom: 1 },
     commitUndo,
     triggerUndo,
     async saveVersionHistoryAsync(title, description) {
@@ -1354,6 +1799,7 @@ export function createMockFigma(options = {}) {
     createRectangle: () => createShape(RectProto, "RECTANGLE", "Rectangle"),
     createEllipse: () => createShape(EllipseProto, "ELLIPSE", "Ellipse"),
     createComponent,
+    createComponentFromNode,
     combineAsVariants,
     createNodeFromSvg(svg) {
       if (typeof svg !== "string" || !/<svg[\s>]/.test(svg)) throw new Error("in createNodeFromSvg: Failed to parse SVG");
@@ -1366,7 +1812,7 @@ export function createMockFigma(options = {}) {
       frame._p.h = height;
       const vector = makeNode(VectorProto, "VECTOR", { name: "Vector" });
       initGeometry(vector, /fill="none"/.test(svg) ? [] : [SOLID(0, 0, 0)]);
-      if (/stroke="#/.test(svg)) vector._p.strokes = [SOLID(0, 0, 0)];
+      if (/stroke="(#|currentColor)/.test(svg)) vector._p.strokes = [SOLID(0, 0, 0)];
       vector._p.w = width;
       vector._p.h = height;
       frame._children.push(vector);
@@ -1488,6 +1934,9 @@ export function createMockFigma(options = {}) {
           boundVariables: { color: { type: "VARIABLE_ALIAS", id: variable.id } },
         };
       },
+      setBoundVariableForEffect(effect, field, variable) {
+        return { ...clone(effect), boundVariables: { ...(effect.boundVariables ?? {}), [field]: { type: "VARIABLE_ALIAS", id: variable.id } } };
+      },
     },
     teamLibrary: {
       async getAvailableLibraryVariableCollectionsAsync() {
@@ -1530,6 +1979,11 @@ export function createMockFigma(options = {}) {
     resetUndo() {
       pending = [];
       undoStack.length = 0;
+    },
+    /** What Figma reports about 100 ms after an edit: [{ type, node, properties, origin }]. */
+    emitChanges(changes, page = currentPage) {
+      const nodeChanges = changes.map(({ node, ...change }) => ({ origin: "LOCAL", id: node.id, node, ...change }));
+      for (const callback of page._listeners?.nodechange ?? []) callback({ nodeChanges });
     },
     pendingChanges: () => pending.length,
     undoDepth: () => undoStack.length,

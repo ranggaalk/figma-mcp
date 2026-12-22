@@ -1,6 +1,6 @@
 // Rendering nodes to PNG.
 
-import type { ExportResult, ScreenshotResult } from "../../src/protocol";
+import type { AssetResult, CommandParams, ExportResult, ScreenshotResult } from "../../src/protocol";
 import { errorMessage, isApiObject, requireNode, round, withTimeout } from "./util";
 
 const EXPORT_LIMIT_MS = 45000;
@@ -123,4 +123,22 @@ export async function exportNode(params: { nodeId?: string; scale?: number; maxS
     mimeType: "image/png",
     base64: figma.base64Encode(bytes),
   };
+}
+
+/** One file for export_assets, at full size: assets are not scaled down like screenshots. */
+export async function exportAsset(params: CommandParams["export_asset"]): Promise<AssetResult> {
+  const node = await requireNode(params.nodeId);
+  if (node.type === "DOCUMENT" || node.type === "PAGE") throw new Error("a page cannot be exported as an asset; pass a layer");
+  const target = node as SceneNode;
+  if (target.visible === false) throw new Error(`"${node.name}" is hidden, so there is nothing to export`);
+  const settings =
+    params.format === "SVG"
+      ? { format: "SVG" as const, svgOutlineText: params.outlineText }
+      : params.format === "PDF"
+        ? { format: "PDF" as const }
+        : { format: params.format, constraint: { type: "SCALE" as const, value: params.scale } };
+  // Vectors do not need the renderer, but Figma holds every export back while its window is hidden.
+  const limitMs = windowHidden ? EXPORT_LIMIT_HIDDEN_MS : EXPORT_LIMIT_MS;
+  const bytes = await withTimeout(target.exportAsync(settings), limitMs, () => new Error(`Figma did not finish exporting "${node.name}" within ${limitMs / 1000} s. ${HIDDEN_WINDOW_HELP}`));
+  return { nodeId: node.id, name: node.name, width: round(target.width), height: round(target.height), base64: figma.base64Encode(bytes) };
 }

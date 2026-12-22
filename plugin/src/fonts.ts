@@ -1,5 +1,7 @@
 // Finding installed fonts by family + weight, and loading them.
 
+import { similarNames, type Json } from "./util";
+
 export const DEFAULT_FONT_FAMILY = "Inter";
 
 interface FamilyEntry {
@@ -130,4 +132,31 @@ export function fontsOfTextNode(node: TextNode): FontName[] {
   const length = node.characters.length;
   if (length === 0) return node.fontName === figma.mixed ? [] : [node.fontName];
   return node.getRangeAllFontNames(0, length);
+}
+
+/** list_fonts: families matching a query, with their styles. */
+export async function listFonts(params: { query?: string; limit: number }): Promise<Json> {
+  const index = await getFontIndex();
+  const query = (params.query || "").trim().toLowerCase();
+  const starts: FamilyEntry[] = [];
+  const contains: FamilyEntry[] = [];
+  index.forEach((entry, key) => {
+    if (!query || key.indexOf(query) === 0) starts.push(entry);
+    else if (key.indexOf(query) !== -1) contains.push(entry);
+  });
+  const byName = (a: FamilyEntry, b: FamilyEntry) => a.family.localeCompare(b.family);
+  const matches = starts.sort(byName).concat(contains.sort(byName));
+  const limit = Math.max(1, Math.min(200, params.limit || 20));
+  const families = matches.slice(0, limit).map(({ family, styles }) => {
+    const weights: number[] = [];
+    for (const style of styles) {
+      const weight = weightOfStyle(style);
+      if (weight !== undefined && weights.indexOf(weight) === -1) weights.push(weight);
+    }
+    return { family, weights: weights.sort((a, b) => a - b), italic: styles.some(isItalicStyle), styles };
+  });
+  const out: Json = { total: matches.length, families };
+  if (matches.length > limit) out.omitted = matches.length - limit;
+  if (!matches.length) out.similar = similarNames(params.query || "", Array.from(index.values()).map((entry) => entry.family), 8);
+  return out;
 }

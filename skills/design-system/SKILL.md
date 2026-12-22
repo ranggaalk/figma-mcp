@@ -1,6 +1,6 @@
 ---
 name: design-system
-description: Setting up, extending or auditing a design system in Figma through this bridge - variable collections (primitives, semantic tokens with Light/Dark modes, spacing and radius), text and effect styles, and components with variants and properties - including execute_code recipes for the parts build_design cannot create. Read when a file has no tokens yet, when adding tokens or components, or when asked to tidy a design system.
+description: Setting up, extending or auditing a design system in Figma through this bridge - variable collections (primitives, semantic tokens with Light/Dark modes, spacing and radius), text and effect styles, and components with variants and properties - with define_tokens and create_component_set, and how to audit, replace and export tokens. Read when a file has no tokens yet, when adding tokens or components, or when asked to tidy a design system.
 ---
 
 # Design systems in Figma
@@ -44,122 +44,93 @@ Extend what is there. Do not create a second palette or a parallel set of spacin
 
 ## 3. Creating tokens
 
-`build_design` binds to variables and styles but cannot create them, so use `execute_code`. Keep one collection per call, and return the ids.
+`define_tokens` creates and updates variables, modes, scopes and styles from one spec, matched by name. Run it with `dryRun: true` first on a file that already has tokens; run it again later to change values. It never deletes or renames.
 
-### Primitives and a themed collection
-
-```js
-const prim = figma.variables.createVariableCollection("Primitives");
-const pm = prim.modes[0].modeId;
-const raw = {};
-for (const [name, hex] of Object.entries({ "gray/0": "#FFFFFF", "gray/900": "#1F2328", "blue/500": "#0969DA", "blue/300": "#58A6FF" })) {
-  raw[name] = figma.variables.createVariable(name, prim, "COLOR");
-  raw[name].setValueForMode(pm, { ...h.color(hex), a: 1 });
-}
-
-const theme = figma.variables.createVariableCollection("Theme");
-const light = theme.modes[0].modeId;
-theme.renameMode(light, "Light");
-let dark;
-try {
-  dark = theme.addMode("Dark");
-} catch (err) {
-  // Some Figma plans allow only one mode per collection ("Limited to 1 modes only").
-  // Continue with Light only and tell the user that Dark mode needs a plan with more modes.
-}
-const alias = (v) => figma.variables.createVariableAlias(v);
-const token = (name, scopes, lightValue, darkValue) => {
-  const v = figma.variables.createVariable(name, theme, "COLOR");
-  v.scopes = scopes;
-  v.setValueForMode(light, alias(lightValue));
-  if (dark) v.setValueForMode(dark, alias(darkValue));
-  return v;
-};
-token("bg/surface", ["FRAME_FILL", "SHAPE_FILL"], raw["gray/0"], raw["gray/900"]);
-token("text/primary", ["TEXT_FILL"], raw["gray/900"], raw["gray/0"]);
-token("accent/default", ["ALL_FILLS", "STROKE_COLOR"], raw["blue/500"], raw["blue/300"]);
-return { primitives: prim.id, theme: theme.id, darkMode: Boolean(dark) };
-```
-
-### Spacing and radius
-
-```js
-const dim = figma.variables.createVariableCollection("Dimension");
-const m = dim.modes[0].modeId;
-for (const n of [4, 8, 12, 16, 24, 32, 48, 64]) {
-  const v = figma.variables.createVariable(`space/${n}`, dim, "FLOAT");
-  v.scopes = ["GAP"];
-  v.setValueForMode(m, n);
-}
-for (const [name, n] of [["radius/sm", 6], ["radius/md", 8], ["radius/lg", 12], ["radius/full", 999]]) {
-  const v = figma.variables.createVariable(name, dim, "FLOAT");
-  v.scopes = ["CORNER_RADIUS"];
-  v.setValueForMode(m, n);
+```json
+{
+  "collections": [
+    { "name": "Primitives", "variables": { "gray/0": "#FFFFFF", "gray/100": "#F6F8FA", "gray/300": "#D1D9E0", "gray/600": "#59636E", "gray/900": "#1F2328", "blue/300": "#58A6FF", "blue/500": "#0969DA" } },
+    {
+      "name": "Theme",
+      "modes": ["Light", "Dark"],
+      "variables": {
+        "bg/surface": { "value": { "Light": "{gray/0}", "Dark": "{gray/900}" }, "scopes": ["FRAME_FILL", "SHAPE_FILL"] },
+        "text/primary": { "value": { "Light": "{gray/900}", "Dark": "{gray/0}" }, "scopes": ["TEXT_FILL"] },
+        "text/secondary": { "value": { "Light": "{gray/600}", "Dark": "{gray/300}" }, "scopes": ["TEXT_FILL"] },
+        "border/default": { "value": { "Light": "{gray/300}", "Dark": "{gray/600}" }, "scopes": ["STROKE_COLOR"] },
+        "accent/default": { "value": { "Light": "{blue/500}", "Dark": "{blue/300}" }, "scopes": ["ALL_FILLS", "STROKE_COLOR"] }
+      }
+    },
+    {
+      "name": "Dimension",
+      "variables": {
+        "space/4": { "value": 4, "scopes": ["GAP"] },
+        "space/8": { "value": 8, "scopes": ["GAP"] },
+        "space/16": { "value": 16, "scopes": ["GAP"] },
+        "space/24": { "value": 24, "scopes": ["GAP"] },
+        "radius/md": { "value": 8, "scopes": ["CORNER_RADIUS"] },
+        "radius/full": { "value": 999, "scopes": ["CORNER_RADIUS"] }
+      }
+    }
+  ],
+  "textStyles": {
+    "Heading/H1": { "weight": 600, "size": 28, "lineHeight": 36 },
+    "Body/Base": { "size": 14, "lineHeight": 22 },
+    "Label/Small": { "weight": 500, "size": 12, "lineHeight": 16 }
+  },
+  "effectStyles": { "Elevation/1": { "y": 1, "blur": 2, "color": "#1F242914" } }
 }
 ```
 
-### Text and effect styles
-
-```js
-for (const [name, weight, size, lineHeight] of [["Heading/H1", 600, 28, 36], ["Body/Base", 400, 14, 22], ["Label/Small", 500, 12, 16]]) {
-  const style = figma.createTextStyle();
-  style.name = name;
-  style.fontName = await h.font("Inter", weight); // resolves and loads the font
-  style.fontSize = size;
-  style.lineHeight = { unit: "PIXELS", value: lineHeight };
-}
-const elevation = figma.createEffectStyle();
-elevation.name = "Elevation/1";
-elevation.effects = [{ type: "DROP_SHADOW", color: { r: 0.12, g: 0.14, b: 0.16, a: 0.08 }, offset: { x: 0, y: 1 }, radius: 2, spread: 0, visible: true, blendMode: "NORMAL" }];
-```
-
-To show a frame in Dark mode: `frame.setExplicitVariableModeForCollection(theme, darkModeId)`, passing the collection object.
-
-Afterwards, run `get_styles` to confirm the result.
+- **Scopes** decide where Figma offers a token. Set them on semantic tokens, so `text/primary` does not show up for borders. `fix_design` uses them too, to pick the right token.
+- **Names in code**: `"codeSyntax": { "web": "var(--bg-surface)" }` when the project already has names; `get_code_context` and `export_tokens` then use them.
+- **Fonts** other than Inter: check with `list_fonts` first.
+- **Dark mode**: some Figma plans allow only one mode per collection. The result then lists `skippedModes`; the rest is created. Tell the user that Dark mode needs a plan with more modes.
+- To see a frame in Dark mode without changing it, use `preview_design` with `modes: ["Dark"]`. To keep it in Dark mode, call `frame.setExplicitVariableModeForCollection(collection, modeId)` in `execute_code`, passing the collection object.
 
 ## 4. Components
 
-1. **Build each variant** with `build_design`, using `type: "component"` and tokens throughout. Name variants `Property=Value, Property=Value`, for example `Kind=Primary, Size=M`. Use the same layer names in every variant (such as "Label" and "Icon") so properties and overrides line up.
-2. **Combine them into a set** and add properties with `execute_code`:
+1. **Build each variant** with `build_design`, using tokens throughout. Use the same layer names in every variant (such as "Label" and "Icon"), so properties and overrides line up.
+2. **Combine them** with `create_component_set`. It also connects properties to the layers with the given name:
 
-   ```js
-   const variants = await Promise.all(["10:24", "10:26"].map((id) => figma.getNodeByIdAsync(id)));
-   const set = figma.combineAsVariants(variants, variants[0].parent);
-   set.name = "Button";
-   set.description = "Primary for the main action, one per view. Secondary for alternatives.";
-   const label = set.addComponentProperty("Label", "TEXT", "Button");
-   for (const variant of set.children) {
-     variant.findOne((n) => n.type === "TEXT" && n.name === "Label").componentPropertyReferences = { characters: label };
+   ```json
+   {
+     "name": "Button",
+     "description": "Primary for the main action, one per view. Secondary for alternatives.",
+     "variants": [
+       { "nodeId": "10:24", "props": { "Kind": "Primary", "State": "Default" } },
+       { "nodeId": "10:26", "props": { "Kind": "Secondary", "State": "Default" } }
+     ],
+     "properties": [
+       { "name": "Label", "type": "text", "layer": "Label" },
+       { "name": "Show icon", "type": "boolean", "layer": "Icon", "default": false }
+     ]
    }
-   // Lay the variants out and let the set fit them; without width/height "hug" the set keeps
-   // its old height and cuts variants off.
-   await h.apply(set, { layout: "horizontal", gap: 16, padding: 16, width: "hug", height: "hug" });
-   return set;
    ```
 
-3. **Other property types**:
-   - Optional parts: `const show = set.addComponentProperty("Show icon", "BOOLEAN", false)`, bound to the layer's `visible`.
-   - Swappable icons: `const icon = set.addComponentProperty("Icon", "INSTANCE_SWAP", iconComponent.id)`, bound to the nested icon *instance*'s `mainComponent`.
-   - Assigning `componentPropertyReferences` **replaces** the whole object, so a second assignment drops the first binding. Set them together, or merge:
-
-     ```js
-     layer.componentPropertyReferences = { ...layer.componentPropertyReferences, visible: show, mainComponent: icon };
-     ```
-4. **States as variants**: Default, Hover, Focus, Pressed and Disabled for anything interactive; Error for inputs; sizes such as S, M, L when needed. The Focus variant needs a visible ring (see `get_skill` with name `accessibility`).
+   For a swappable icon, the layer must be an *instance* of an icon component: `{ "name": "Icon", "type": "swap", "layer": "Icon", "options": ["Icon/Search", "Icon/Plus"] }`. To add variants or properties later, pass `componentId`.
+3. **States as variants**: Default, Hover, Focus, Pressed and Disabled for anything interactive; Error for inputs; sizes such as S, M, L when needed. The Focus variant needs a visible ring (see `get_skill` with name `accessibility`). To make a variant from another one, copy it with `edit_layers` and a new name such as `Kind=Primary, State=Hover`, then change the copy.
+4. **Icons**: use the file's own icon components when it has them. Otherwise `find_icons` finds one by meaning, and `build_design` places it with `"icon": "search"`.
 5. **Describe the rules** in `description`: when to use it, when not to, and limits ("one per view").
 6. **Verify**: `get_components` should show the properties and variant options. Then place one with `build_design` (`type: "instance"`, `variant`, `props`) to check it behaves.
 
-## 5. Auditing an existing system
+## 5. Auditing and tidying an existing system
 
 Work read-only, then report:
 
+- `audit_design_system`: tokens, styles and components nobody uses, tokens with the same value, components without a description or missing states.
 - `check_design` on representative screens: `unlinked-token` warnings show values that equal a token but are not linked to it; `off-palette` shows colours outside the system.
-- `get_styles`: duplicate values under different names, primitives bound directly in screens, gaps in the spacing scale, text styles with near-identical sizes.
-- `get_components`: missing states, inconsistent variant or property names, components without descriptions.
+- `get_styles`: primitives bound directly in screens, gaps in the spacing scale, text styles with near-identical sizes.
 - `find_nodes` with types `["FRAME"]` on a screen: many layers named "Frame" are worth reporting too.
+
+After the user agrees:
+
+- `fix_design` links colours and texts that match exactly one token or style. What matches several is listed in `needsDecision`.
+- To merge duplicates, move every use with `replace_usages` (first with `dryRun: true`), then check with `find_usages` that nothing is left before asking to delete the old one.
+- `export_tokens` writes the tokens into the code project as CSS, a Tailwind theme or JSON.
 
 ## 6. Safety
 
 - Call `save_checkpoint` before changing tokens or components that screens already use.
-- Renaming a variable or style is safe, because bindings use ids. **Deleting** one breaks every binding, so never delete without asking.
+- Renaming a variable or style is safe, because bindings use ids. **Deleting** one breaks every binding, so look at `find_usages` and never delete without asking. In a published library, other files may use a token that is unused here.
 - Editing a main component changes every instance in the file. Say so before doing it.

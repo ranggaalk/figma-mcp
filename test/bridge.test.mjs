@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import WebSocket from "ws";
-import { connectPlugin, jsonOf, sleep, startServer, textOf, tryConnect } from "./helpers.mjs";
+import { connectPlugin, jsonOf, sleep, startServer, testPort, textOf, tryConnect } from "./helpers.mjs";
 
-const PORT = 3901;
+const PORT = testPort(3901);
 let server;
 
 before(async () => {

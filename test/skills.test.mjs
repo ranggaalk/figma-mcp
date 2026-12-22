@@ -4,10 +4,10 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { connectPlugin, jsonOf, ROOT, startServer, textOf } from "./helpers.mjs";
+import { connectPlugin, jsonOf, ROOT, startServer, testPort, textOf } from "./helpers.mjs";
 import { createMockFigma } from "./mock-figma.mjs";
 
-const PORT = 3907;
+const PORT = testPort(3907);
 const SKILLS = ["accessibility", "design-direction", "design-system", "ux-writing"];
 let server;
 
@@ -70,21 +70,28 @@ test("prompts bring the brief and the matching skill", async () => {
   assert.match(system.messages[0].content.text, /# Design systems in Figma/);
 });
 
+/** The JSON examples in skills/design-system/SKILL.md: a define_tokens and a create_component_set call. */
+function recipes() {
+  const skill = readFileSync(join(ROOT, "skills", "design-system", "SKILL.md"), "utf8");
+  const blocks = [...skill.matchAll(/^[ \t]*```json\n([\s\S]*?)^[ \t]*```/gm)].map((m) => JSON.parse(m[1]));
+  assert.equal(blocks.length, 2, "tokens and a component set");
+  return { tokens: blocks[0], component: blocks[1] };
+}
+
 test("the design-system recipes run as written", async () => {
-  // Runs the code blocks from skills/design-system/SKILL.md through execute_code
-  // (against the mock), so the recipes cannot drift into broken code.
+  // Runs the examples through the tools (against the mock), so they cannot drift
+  // into something the tools refuse.
   const figma = createMockFigma();
   const plugin = await connectPlugin({ port: PORT, figma });
+  const run = async (name, args) => {
+    const result = await server.call(name, args);
+    assert.equal(result.isError, undefined, textOf(result));
+    return jsonOf(result);
+  };
   try {
-    const skill = readFileSync(join(ROOT, "skills", "design-system", "SKILL.md"), "utf8");
-    const blocks = [...skill.matchAll(/^[ \t]*```js\n([\s\S]*?)^[ \t]*```/gm)].map((m) => m[1]);
-    assert.equal(blocks.length, 5, "primitives/theme, dimensions, styles, components, property bindings");
-
-    for (const code of blocks.slice(0, 3)) {
-      const result = await server.call("execute_code", { code });
-      assert.equal(result.isError, undefined, textOf(result));
-    }
-    const styles = jsonOf(await server.call("get_styles"));
+    const { tokens, component } = recipes();
+    await run("define_tokens", tokens);
+    const styles = await run("get_styles");
     const theme = styles.variableCollections.find((c) => c.name === "Theme");
     assert.deepEqual(theme.modes.map((m) => m.name), ["Light", "Dark"]);
     const surface = theme.variables.find((v) => v.name === "bg/surface");
@@ -93,66 +100,44 @@ test("the design-system recipes run as written", async () => {
     assert.deepEqual(styles.textStyles.map((s) => s.name), ["Heading/H1", "Body/Base", "Label/Small"]);
     assert.equal(styles.effectStyles[0].name, "Elevation/1");
 
-    // The component recipe needs two variants; build them the way the skill says.
-    const built = jsonOf(
-      await server.call("build_design", {
-        spec: {
-          type: "frame",
-          name: "Components",
-          layout: "horizontal",
-          gap: 24,
-          children: ["Primary", "Secondary"].map((kind) => ({
-            type: "component",
-            name: `Kind=${kind}`,
-            padding: [10, 16],
-            children: [{ type: "text", name: "Label", text: "Button" }],
-          })),
-        },
-      }),
-    );
-    const [primary, secondary] = built.nodes.filter((n) => n.type === "COMPONENT").map((n) => n.id);
-    const components = blocks[3].replace('"10:24"', `"${primary}"`).replace('"10:26"', `"${secondary}"`);
-    const combined = await server.call("execute_code", { code: components });
-    assert.equal(combined.isError, undefined, textOf(combined));
-    const set = jsonOf(await server.call("get_components", { query: "Button" })).local[0];
+    const built = await run("build_design", {
+      spec: {
+        type: "frame",
+        name: "Components",
+        layout: "horizontal",
+        gap: 24,
+        children: ["Primary", "Secondary"].map((kind) => ({
+          type: "component",
+          name: kind,
+          padding: [10, 16],
+          children: [
+            { type: "svg", name: "Icon", icon: "plus", width: 16 },
+            { type: "text", name: "Label", text: "Button", textStyle: "Label/Small" },
+          ],
+        })),
+      },
+    });
+    const ids = built.nodes.filter((n) => n.type === "COMPONENT").map((n) => n.id);
+    component.variants.forEach((variant, i) => (variant.nodeId = ids[i]));
+    await run("create_component_set", component);
+    const set = (await run("get_components", { query: "Button" })).local[0];
     assert.equal(set.type, "COMPONENT_SET");
     assert.ok(Object.keys(set.properties).some((k) => k.startsWith("Label#")));
     assert.deepEqual(set.properties.Kind.variantOptions, ["Primary", "Secondary"]);
-
-    const placed = await server.call("build_design", {
-      spec: { type: "instance", component: "Button", variant: { Kind: "Secondary" }, props: { Label: "Save" } },
-    });
-    assert.equal(placed.isError, undefined, textOf(placed));
-
-    // Found in Figma: assigning componentPropertyReferences replaces the object,
-    // so the skill's binding line must keep the existing references.
-    const bindings = await server.call("execute_code", {
-      code: [
-        `const set = await figma.getNodeByIdAsync("${set.id}");`,
-        'const show = set.addComponentProperty("Show icon", "BOOLEAN", false);',
-        `const icon = set.addComponentProperty("Icon", "INSTANCE_SWAP", "${primary}");`,
-        'const layer = set.children[0].findOne((n) => n.name === "Label");',
-        blocks[4],
-        "return layer.componentPropertyReferences;",
-      ].join("\n"),
-    });
-    assert.equal(bindings.isError, undefined, textOf(bindings));
-    assert.deepEqual(Object.keys(jsonOf(bindings).result).sort(), ["characters", "mainComponent", "visible"]);
+    await run("build_design", { spec: { type: "instance", component: "Button", variant: { Kind: "Secondary" }, props: { Label: "Save", "Show icon": true } } });
   } finally {
     await plugin.close();
   }
 });
 
-test("the theme recipe still works on plans that allow one mode", async () => {
+test("the token recipe still works on plans that allow one mode", async () => {
   // Found in Figma: addMode throws "Limited to 1 modes only" on some plans.
   const figma = createMockFigma({ maxModes: 1 });
   const plugin = await connectPlugin({ port: PORT, figma });
   try {
-    const skill = readFileSync(join(ROOT, "skills", "design-system", "SKILL.md"), "utf8");
-    const theme = [...skill.matchAll(/^[ \t]*```js\n([\s\S]*?)^[ \t]*```/gm)][0][1];
-    const result = await server.call("execute_code", { code: theme });
+    const result = await server.call("define_tokens", recipes().tokens);
     assert.equal(result.isError, undefined, textOf(result));
-    assert.equal(jsonOf(result).result.darkMode, false);
+    assert.equal(jsonOf(result).skippedModes[0].mode, "Dark");
     const styles = jsonOf(await server.call("get_styles"));
     assert.deepEqual(styles.variableCollections.find((c) => c.name === "Theme").modes.map((m) => m.name), ["Light"]);
   } finally {

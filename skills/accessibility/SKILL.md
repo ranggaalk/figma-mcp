@@ -50,7 +50,7 @@ Many accessibility problems are decided in the design: colours, sizes, states, w
 
 ## Handoff notes
 
-Add these to the design when they are not obvious from the layout, for example as a short annotation frame:
+Add these to the design when they are not obvious from the layout. `prepare_handoff` puts them on the layers as Dev Mode notes (category "Accessibility"):
 
 - Heading levels: one H1 per page, and the visual hierarchy mapped to H2, H3.
 - Landmarks: header, navigation, main content, footer.
@@ -63,10 +63,12 @@ Add these to the design when they are not obvious from the layout, for example a
 Do not edit while auditing unless asked. Steps:
 
 1. `check_design` on the frame. It reports text that overflows its box, missing fonts, text contrast below AA with the measured ratio, content cut off by clipping frames, and colours not linked to tokens.
-   Its limits: contrast is measured against the nearest solid background, so text on images or gradients is skipped. It does not measure non-text contrast or target size. Instance contents are checked in their main component.
+   It also reports controls under 24 px (warning) or under 44 px on phone screens (info), and borders and icons of controls below 3:1.
+   Its limits: contrast is measured against the nearest solid background, so text on images or gradients is skipped. It recognises controls by their name, prototype links or component, so a button called "Frame 12" is missed. Instance contents are checked in their main component.
+   `preview_design` shows the frame in Dark mode, at narrow widths and with longer text, with the problems each of them adds.
 2. Check what it does not cover:
-   - `find_nodes` with types `["INSTANCE"]` (or a name such as "Button") to list interactive elements, then `get_node` for their sizes against the target-size rule.
-   - `get_components` to confirm that interactive component sets have Focus, Disabled and Error variants.
+   - `find_nodes` with types `["INSTANCE"]` to find interactive elements whose names do not say so.
+   - `audit_design_system` lists interactive components without Focus, Disabled or Error variants.
    - `get_node` on inputs and their surroundings to check labels, helper text and error messages.
    - `export_node` (window must be visible) to judge colour-only meaning, focus visibility and density by eye.
 3. Report each issue with:
@@ -82,4 +84,4 @@ Do not edit while auditing unless asked. Steps:
    | --- | --- | --- | --- | --- |
    | major | 1.4.3 Contrast | `12:34` Login / Form / Placeholder | 2.4:1 on #F8FAFC | Use `text/secondary` (4.6:1) |
 
-4. Ask before fixing. When fixing, call `save_checkpoint` first and use `update_nodes`, then run `check_design` again.
+4. Ask before fixing. When fixing, call `save_checkpoint` first and use `update_nodes`, then run `check_design` again. `fix_design` only links tokens and enlarges text boxes; it never picks new colours or sizes for you.

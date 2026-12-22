@@ -91,9 +91,19 @@ const props = {
 
   // frame, component
   layout: z
-    .enum(["vertical", "horizontal", "none"])
+    .enum(["vertical", "horizontal", "grid", "none"])
     .optional()
-    .describe('Frames: auto layout direction, default "vertical". "none" places children by x/y and needs width and height.'),
+    .describe('Frames: auto layout direction, default "vertical". "grid" needs columns; children fill cells in order. "none" places children by x/y and needs width and height.'),
+  columns: z
+    .union([z.number(), z.array(z.union([z.number(), z.string()]))])
+    .optional()
+    .describe('Grid: how many equal columns (3), or their sizes: pixels, "fill" or "hug", e.g. [240, "fill"].'),
+  rows: z
+    .union([z.number(), z.array(z.union([z.number(), z.string()]))])
+    .optional()
+    .describe("Grid: the same for rows. Leave out to add rows as needed."),
+  columnSpan: z.number().optional().describe('Child of a grid: columns it covers. Give it width "fill" to fill its cells.'),
+  rowSpan: z.number().optional().describe("Child of a grid: rows it covers."),
   gap: num.optional().describe("Frames: space between children."),
   padding: z
     .union([num, z.array(num)])
@@ -105,7 +115,7 @@ const props = {
     .describe("Frames: start/center/end/space-between along the layout direction. Text: left/center/right/justified."),
   crossAlign: z.enum(["start", "center", "end", "baseline"]).optional().describe("Frames: alignment across the layout direction."),
   wrap: z.boolean().optional().describe("Horizontal frames: wrap children onto new rows."),
-  rowGap: num.optional().describe("Space between wrapped rows."),
+  rowGap: num.optional().describe("Space between wrapped or grid rows (grid default: gap)."),
   clip: z.boolean().optional().describe("Frames: clip content. Default true at the top level, false when nested."),
 
   // text
@@ -154,7 +164,8 @@ export const nodeSpecSchema = z
       ),
     ...props,
     component: z.string().optional().describe("Instance: component or component set by name, id, or library key."),
-    svg: z.string().optional().describe("Svg: the SVG markup (icons). width/height scale it, keeping the aspect ratio."),
+    svg: z.string().optional().describe("Svg: the SVG markup. width/height scale it, keeping the aspect ratio."),
+    icon: z.string().optional().describe('Svg, instead of svg: a Lucide icon by name, e.g. {"type":"svg","icon":"search","width":20,"color":"#475569"}. Look names up with find_icons.'),
     children: z
       .array(z.record(z.string(), z.unknown()))
       .optional()

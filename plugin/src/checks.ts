@@ -13,6 +13,8 @@ export interface Issue {
   path: string;
   message: string;
   suggestion?: string;
+  /** For colors: which of the two the finding is about. */
+  field?: "fills" | "strokes";
 }
 
 const SEVERITY_ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
@@ -85,7 +87,7 @@ function isAutoLayout(node: BaseNode | null): boolean {
   return !!node && "layoutMode" in node && (node as FrameNode).layoutMode !== "NONE";
 }
 
-function singleSolid(paints: unknown): SolidPaint | undefined {
+export function singleSolid(paints: unknown): SolidPaint | undefined {
   if (!Array.isArray(paints)) return undefined;
   const visible = paints.filter((p: Paint) => p.visible !== false);
   return visible.length === 1 && visible[0].type === "SOLID" ? (visible[0] as SolidPaint) : undefined;
@@ -109,21 +111,61 @@ function blend(top: RGB, opacity: number, bottom: RGB): RGB {
   };
 }
 
-/** The solid color behind a node: the nearest ancestor with a single opaque solid fill. */
-function backgroundOf(node: SceneNode): RGB | undefined {
-  for (let current = node.parent; current && current.type !== "PAGE" && current.type !== "DOCUMENT"; current = current.parent) {
-    const fills = (current as any).fills;
-    if (!Array.isArray(fills) || fills.filter((p: Paint) => p.visible !== false).length === 0) continue;
-    const solid = singleSolid(fills);
-    if (!solid || (solid.opacity !== undefined && solid.opacity < 0.99)) return undefined;
-    return solid.color;
-  }
-  return { r: 1, g: 1, b: 1 };
-}
-
 function isBold(node: TextNode): boolean {
   const font = node.fontName;
   return font !== figma.mixed && /bold|black|heavy|semi/i.test(font.style);
+}
+
+/** A fill or stroke color typed in by hand: one solid paint, not tied to a style or variable. */
+export function unlinkedColor(node: SceneNode, field: "fills" | "strokes"): SolidPaint | undefined {
+  const n = node as any;
+  if (!(field in n)) return undefined;
+  const styleId = field === "fills" ? n.fillStyleId : n.strokeStyleId;
+  if (styleId && styleId !== figma.mixed) return undefined;
+  const bound = safe(() => n.boundVariables) || {};
+  if (bound[field] && bound[field].length) return undefined;
+  const solid = singleSolid(n[field]);
+  return solid && !(solid.boundVariables && solid.boundVariables.color) ? solid : undefined;
+}
+
+const CONTROL = /\b(input|text ?field|text ?area|select|dropdown|combo ?box|search ?(bar|field|box|input)|checkbox|radio|toggle|switch|slider|stepper)\b/i;
+const TARGET = /\b(button|btn|icon ?button|fab|link|chip|tab|menu ?item|close)\b/i;
+/** "Button group", "Tab bar" and the like hold controls; they are not one. */
+const GROUPING = /\b(group|bar|list|row|container|wrapper|section|area|set|stack|label|text|title)\b/i;
+const VECTORS: Record<string, boolean> = { VECTOR: true, BOOLEAN_OPERATION: true, LINE: true, STAR: true, POLYGON: true, ELLIPSE: true, RECTANGLE: true };
+const MIN_TARGET = 24;
+const TOUCH_TARGET = 44;
+/** Frames up to this width are taken to be phone screens. */
+const PHONE_WIDTH = 480;
+const MAX_ICON = 48;
+
+function roleName(node: SceneNode): string {
+  return node.type === "COMPONENT" && node.parent && node.parent.type === "COMPONENT_SET" ? node.parent.name : node.name;
+}
+
+/** By name ("Button / Primary", "Input"), or because a prototype link starts here. */
+function controlKind(node: SceneNode): "control" | "target" | undefined {
+  if (node.type !== "FRAME" && node.type !== "INSTANCE" && node.type !== "COMPONENT" && node.type !== "GROUP") return undefined;
+  const name = roleName(node);
+  const last = name.split("/").pop() as string;
+  for (const [pattern, kind] of [[CONTROL, "control"], [TARGET, "target"]] as const) {
+    if (pattern.test(name) && !GROUPING.test(last.replace(pattern, ""))) return kind;
+  }
+  const reactions = safe(() => (node as FrameNode).reactions);
+  return reactions && reactions.some((r) => !!r.trigger && r.trigger.type === "ON_CLICK") && node.parent && node.parent.type !== "PAGE" ? "target" : undefined;
+}
+
+/** The color of a small drawing: a vector, or a frame holding nothing but vectors. */
+function iconColor(node: SceneNode): SolidPaint | undefined {
+  if (node.width > MAX_ICON || node.height > MAX_ICON) return undefined;
+  const parts = "children" in node ? (node as FrameNode).findAll(() => true) : [node];
+  const shapes = parts.filter((part) => part.type !== "GROUP" && part.type !== "FRAME");
+  if (!shapes.length || shapes.some((part) => !VECTORS[part.type]) || !shapes.some((part) => part.type === "VECTOR" || part.type === "BOOLEAN_OPERATION")) return undefined;
+  for (const shape of shapes) {
+    const paint = singleSolid((shape as any).strokes) || singleSolid((shape as any).fills);
+    if (paint) return paint;
+  }
+  return undefined;
 }
 
 class Checker {
@@ -146,26 +188,32 @@ class Checker {
     return names.join(" / ");
   }
 
-  private add(severity: Severity, rule: string, node: SceneNode, message: string, suggestion?: string): void {
+  private add(severity: Severity, rule: string, node: SceneNode, message: string, suggestion?: string, field?: Issue["field"]): void {
     this.counts[rule] = (this.counts[rule] || 0) + 1;
-    if (this.counts[rule] > MAX_PER_RULE) return;
-    this.issues.push({ severity, rule, nodeId: node.id, name: node.name, path: this.pathOf(node), message, suggestion });
+    if (this.counts[rule] > (this.options.maxPerRule || MAX_PER_RULE)) return;
+    this.issues.push({ severity, rule, nodeId: node.id, name: node.name, path: this.pathOf(node), message, suggestion, ...(field ? { field } : {}) });
   }
 
   run(): void {
-    this.visit(this.root, false, false);
+    this.visit(this.root, false, { stale: false, control: false, icon: false });
   }
 
-  private visit(node: SceneNode, insideInstance: boolean, staleAbove: boolean): void {
+  /** `above`: what was already reported for something this node is part of. */
+  private visit(node: SceneNode, insideInstance: boolean, above: { stale: boolean; control: boolean; icon: boolean }): void {
     if (node.visible === false) return;
     this.checked++;
     this.checkNode(node, insideInstance);
+    const kind = above.control ? undefined : controlKind(node);
+    if (kind) this.checkControl(node, kind);
+    const icon = above.icon || node.type === "INSTANCE" ? undefined : iconColor(node);
+    if (icon) this.checkIcon(node, icon);
     // One report per stale subtree: refreshing the top node fixes everything under it.
-    const stale = staleAbove || (this.options.stale !== false && this.checkStale(node));
+    const stale = above.stale || (this.options.stale !== false && this.checkStale(node));
     // Contents of instances come from their main component, which is checked where it is defined.
     if (node.type === "INSTANCE") return;
     if ("children" in node) {
-      for (const child of (node as FrameNode).children) this.visit(child, insideInstance, stale);
+      const inside = { stale, control: above.control || !!kind, icon: above.icon || !!icon };
+      for (const child of (node as FrameNode).children) this.visit(child, insideInstance, inside);
     }
   }
 
@@ -289,10 +337,9 @@ class Checker {
   private checkContrast(node: TextNode): void {
     const fill = singleSolid(node.fills);
     if (!fill) return;
-    const background = backgroundOf(node);
+    const background = this.backgroundOf(node);
     if (!background) return;
-    const color = blend(fill.color, fill.opacity !== undefined ? fill.opacity : 1, background);
-    const ratio = contrast(color, background);
+    const ratio = this.ratioOf(fill, node, background);
     const size = node.fontSize === figma.mixed ? 16 : node.fontSize;
     const large = size >= 24 || (size >= 18.66 && isBold(node));
     const needed = large ? 3 : 4.5;
@@ -307,23 +354,84 @@ class Checker {
     }
   }
 
+  /** Size of something people tap, and whether the edge of an input or switch can be seen (WCAG 2.5.8, 1.4.11). */
+  private checkControl(node: SceneNode, kind: "control" | "target"): void {
+    const [w, h] = [node.width, node.height];
+    const size = `${round(w)}×${round(h)} px`;
+    if (w < MIN_TARGET || h < MIN_TARGET) {
+      this.add("warning", "target-size", node, `Is ${size}; targets need at least ${MIN_TARGET}×${MIN_TARGET} px (WCAG 2.5.8).`, "Add padding, or put it in a larger frame that is the tappable area.");
+    } else if (this.root.width <= PHONE_WIDTH && (w < TOUCH_TARGET || h < TOUCH_TARGET)) {
+      this.add("info", "target-size", node, `Is ${size}; on a phone, ${TOUCH_TARGET}×${TOUCH_TARGET} px is easier to hit.`, "Add padding, or make sure the tappable area in code is larger.");
+    }
+    if (kind !== "control") return;
+    const background = this.backgroundOf(node);
+    if (!background) return;
+    const ratios: number[] = [];
+    for (const field of ["strokes", "fills"] as const) {
+      const paint = singleSolid((node as any)[field]);
+      if (paint && (field === "fills" || (node as any).strokeWeight !== 0)) ratios.push(this.ratioOf(paint, node, background));
+    }
+    // One visible edge is enough: a clear border, or a fill that stands out.
+    if (ratios.length && Math.max(...ratios) < 3) {
+      this.add(
+        "warning",
+        "non-text-contrast",
+        node,
+        `Its edge has ${Math.floor(Math.max(...ratios) * 100) / 100}:1 contrast against ${colorToHex(background)}; the outline of a control needs 3:1 (WCAG 1.4.11).`,
+        "Use a stronger border color.",
+      );
+    }
+  }
+
+  private checkIcon(node: SceneNode, paint: SolidPaint): void {
+    const background = this.backgroundOf(node);
+    if (!background) return;
+    const ratio = this.ratioOf(paint, node, background);
+    if (ratio >= 3) return;
+    this.add(
+      "info",
+      "non-text-contrast",
+      node,
+      `Icon has ${Math.floor(ratio * 100) / 100}:1 contrast against ${colorToHex(background)}; an icon that carries meaning needs 3:1 (WCAG 1.4.11).`,
+      "Use a stronger color, unless the icon is only decoration.",
+    );
+  }
+
+  /** The color a paint shows. For test copies: what its variable is in the copy's mode, which Figma stores a moment later. */
+  private colorOf(paint: SolidPaint, node: SceneNode): RGB {
+    if (!this.options.resolve || !paint.boundVariables || !paint.boundVariables.color) return paint.color;
+    const variable = this.tokens.variables[paint.boundVariables.color.id];
+    const value = variable && (safe(() => variable.resolveForConsumer(node).value) as RGBA | undefined);
+    return value && typeof value.r === "number" ? value : paint.color;
+  }
+
+  private ratioOf(paint: SolidPaint, node: SceneNode, background: RGB): number {
+    return contrast(blend(this.colorOf(paint, node), paint.opacity !== undefined ? paint.opacity : 1, background), background);
+  }
+
+  /** The solid color behind a node: the nearest ancestor with a single opaque solid fill. */
+  private backgroundOf(node: SceneNode): RGB | undefined {
+    for (let current = node.parent; current && current.type !== "PAGE" && current.type !== "DOCUMENT"; current = current.parent) {
+      const fills = (current as any).fills;
+      if (!Array.isArray(fills) || fills.filter((p: Paint) => p.visible !== false).length === 0) continue;
+      const solid = singleSolid(fills);
+      if (!solid || (solid.opacity !== undefined && solid.opacity < 0.99)) return undefined;
+      return this.colorOf(solid, current as SceneNode);
+    }
+    return { r: 1, g: 1, b: 1 };
+  }
+
   private checkColors(node: SceneNode): void {
-    const n = node as any;
-    const bound = safe(() => n.boundVariables) || {};
     for (const field of ["fills", "strokes"] as const) {
-      if (!(field in n)) continue;
-      const styleId = field === "fills" ? n.fillStyleId : n.strokeStyleId;
-      if (styleId && styleId !== figma.mixed) continue;
-      if (bound[field] && bound[field].length) continue;
-      const solid = singleSolid(n[field]);
-      if (!solid || (solid.boundVariables && solid.boundVariables.color)) continue;
+      const solid = unlinkedColor(node, field);
+      if (!solid) continue;
       const hex = colorToHex(solid.color);
       const matches = this.tokens.colors[hex];
       const what = field === "fills" ? (node.type === "TEXT" ? "Text color" : "Fill") : "Stroke";
       if (matches) {
-        this.add("warning", "unlinked-token", node, `${what} ${hex} equals ${matches[0]} but is not linked to it.`, `Use ${matches[0]} so it follows design-system changes.`);
+        this.add("warning", "unlinked-token", node, `${what} ${hex} equals ${matches[0]} but is not linked to it.`, `Use ${matches[0]} so it follows design-system changes.`, field);
       } else {
-        this.add("info", "off-palette", node, `${what} ${hex} is not one of the file's color styles or variables.`, "Use a color from the design system, or add this one as a token.");
+        this.add("info", "off-palette", node, `${what} ${hex} is not one of the file's color styles or variables.`, "Use a color from the design system, or add this one as a token.", field);
       }
     }
   }
@@ -335,6 +443,9 @@ export interface CheckOptions {
    * that run in the same call as a build: Figma stores the resolved color a moment later.
    */
   stale?: boolean;
+  /** Measure contrast with what variables are in the node's mode, instead of the stored colors. */
+  resolve?: boolean;
+  maxPerRule?: number;
 }
 
 export interface CheckResult {
@@ -354,7 +465,7 @@ export async function checkDesign(root: SceneNode, maxIssues = 50, minSeverity: 
   const issues = all.slice(0, maxIssues);
   const json: Json = { root: { id: root.id, name: root.name }, nodesChecked: checker.checked, summary, issues };
   if (all.length > issues.length) json.issuesOmitted = all.length - issues.length;
-  const capped = Object.keys(checker.counts).filter((rule) => checker.counts[rule] > MAX_PER_RULE);
+  const capped = Object.keys(checker.counts).filter((rule) => checker.counts[rule] > (options.maxPerRule || MAX_PER_RULE));
   if (capped.length) json.note = `Only the first ${MAX_PER_RULE} issues per rule are listed (${capped.map((r) => `${r}: ${checker.counts[r]}`).join(", ")}).`;
   return { summary, issues, json };
 }

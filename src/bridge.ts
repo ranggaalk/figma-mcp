@@ -3,6 +3,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { PLUGIN_VERSION, type CommandName, type CommandParams, type PluginHello } from "./protocol.js";
 
 interface PluginConnection {
+  /** Short number to tell apart files with the same name. */
+  id: number;
   socket: WebSocket;
   hello: PluginHello | undefined;
   alive: boolean;
@@ -49,8 +51,11 @@ function isAllowedOrigin(origin: string | undefined): boolean {
 export class FigmaBridge {
   private wss: WebSocketServer | undefined;
   private listenError: string | undefined;
-  /** Ordered oldest → newest; commands go to the newest connection. */
+  /** Ordered oldest → newest; commands go to the newest connection, unless a file was chosen. */
   private readonly connections: PluginConnection[] = [];
+  private lastId = 0;
+  /** Set by select_file. The name finds the file again when its plugin is restarted. */
+  private selected: { id: number; fileName: string } | undefined;
   private readonly pending = new Map<string, PendingRequest>();
 
   constructor(
@@ -97,7 +102,7 @@ export class FigmaBridge {
   }
 
   private onConnection(socket: WebSocket): void {
-    const connection: PluginConnection = { socket, hello: undefined, alive: true };
+    const connection: PluginConnection = { id: ++this.lastId, socket, hello: undefined, alive: true };
     this.connections.push(connection);
     log("plugin connected");
 
@@ -166,13 +171,48 @@ export class FigmaBridge {
     }
   }
 
+  /** The connection commands go to; undefined when there is none, or when the chosen file is gone. */
+  private get active(): PluginConnection | undefined {
+    const { selected } = this;
+    if (!selected) return this.connections.at(-1);
+    return (
+      this.connections.find((c) => c.id === selected.id) ?? this.connections.findLast((c) => c.hello?.fileName === selected.fileName)
+    );
+  }
+
   get connected(): boolean {
-    return this.connections.length > 0;
+    return this.active !== undefined;
+  }
+
+  /**
+   * Sends commands to one file from now on, by file name or connection number.
+   * Without a file, back to the default: the one that connected last.
+   */
+  select(file: string | undefined): void {
+    if (file === undefined) {
+      this.selected = undefined;
+      return;
+    }
+    const wanted = file.trim().toLowerCase();
+    const named = this.connections.filter((c) => c.hello);
+    const byName = (match: (name: string) => boolean) => named.filter((c) => match((c.hello as PluginHello).fileName.toLowerCase()));
+    let found = named.filter((c) => String(c.id) === wanted);
+    if (!found.length) found = byName((name) => name === wanted);
+    if (!found.length) found = byName((name) => name.includes(wanted));
+    const list = (connections: PluginConnection[]) => connections.map((c) => `"${c.hello?.fileName}" (${c.id})`).join(", ");
+    if (!found.length) {
+      throw new Error(
+        `No open file matches "${file}". ${named.length ? `Connected: ${list(named)}.` : "No file is connected."} ` +
+          'To add one, open it in Figma and run Plugins → Development → "Figma MCP Bridge" there.',
+      );
+    }
+    if (found.length > 1) throw new Error(`"${file}" matches several open files: ${list(found)}. Pass the number.`);
+    this.selected = { id: found[0].id, fileName: (found[0].hello as PluginHello).fileName };
   }
 
   /** Warning text when the active plugin was built from a different version than this server. */
   versionWarning(): string | undefined {
-    const hello = this.connections.at(-1)?.hello;
+    const hello = this.active?.hello;
     if (!hello || hello.pluginVersion === PLUGIN_VERSION) return undefined;
     return (
       `Warning: the Figma plugin is version ${hello.pluginVersion} but this MCP server is ${PLUGIN_VERSION}. ` +
@@ -181,20 +221,29 @@ export class FigmaBridge {
   }
 
   status() {
+    const { active } = this;
     return {
       listening: this.wss !== undefined,
       url: `ws://${this.host}:${this.port}`,
       serverVersion: PLUGIN_VERSION,
       listenError: this.listenError,
-      connections: this.connections.map((connection, index) => ({
+      selectedFile: this.selected?.fileName,
+      connections: this.connections.map((connection) => ({
+        id: connection.id,
         ...connection.hello,
-        active: index === this.connections.length - 1,
+        active: connection === active,
       })),
     };
   }
 
   notConnectedMessage(): string {
     if (this.listenError) return this.listenError;
+    if (this.selected && this.connections.length > 0) {
+      return (
+        `"${this.selected.fileName}", chosen with select_file, is no longer connected. Run the plugin in that file again, ` +
+        "or call select_file with another file, or without one to use the file that connected last."
+      );
+    }
     return (
       "The Figma plugin is not connected. Ask the user to open the design file in the Figma desktop app " +
       'and run Plugins → Development → "Figma MCP Bridge". The plugin window must stay open while you work.'
@@ -203,7 +252,7 @@ export class FigmaBridge {
 
   /** Send a command to the active plugin and wait for its reply. */
   request<K extends CommandName>(command: K, params: CommandParams[K], timeoutMs: number): Promise<unknown> {
-    const connection = this.connections.at(-1);
+    const connection = this.active;
     if (!connection) return Promise.reject(new Error(this.notConnectedMessage()));
 
     const id = randomUUID();

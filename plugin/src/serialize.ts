@@ -149,16 +149,28 @@ export async function serializeNode(node: BaseNode, depth: number): Promise<Json
 
   if ("layoutMode" in n && n.layoutMode !== "NONE") {
     out.layoutMode = n.layoutMode;
+    if (n.layoutMode === "GRID") {
+      const tracks = (sizes: GridTrackSize[]) => sizes.map((track) => (track.type === "FIXED" ? round(track.value as number) : track.type));
+      out.gridColumns = tracks(n.gridColumnSizes);
+      out.gridRows = tracks(n.gridRowSizes);
+      out.gridColumnGap = n.gridColumnGap;
+      out.gridRowGap = n.gridRowGap;
+    }
     if (n.layoutWrap === "WRAP") {
       out.layoutWrap = "WRAP";
       out.counterAxisSpacing = n.counterAxisSpacing;
     }
-    out.itemSpacing = n.itemSpacing;
+    if (n.layoutMode !== "GRID") out.itemSpacing = n.itemSpacing;
     for (const key of ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"]) {
       if (n[key]) out[key] = n[key];
     }
-    out.primaryAxisAlignItems = n.primaryAxisAlignItems;
-    out.counterAxisAlignItems = n.counterAxisAlignItems;
+    if (n.layoutMode !== "GRID") {
+      out.primaryAxisAlignItems = n.primaryAxisAlignItems;
+      out.counterAxisAlignItems = n.counterAxisAlignItems;
+    }
+  }
+  if (node.parent && "layoutMode" in node.parent && node.parent.layoutMode === "GRID") {
+    for (const key of ["gridColumnSpan", "gridRowSpan"]) if (n[key] > 1) out[key] = n[key];
   }
   for (const key of ["layoutSizingHorizontal", "layoutSizingVertical"]) {
     const sizing = safe(() => n[key]);

@@ -4,10 +4,10 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
-import { connectPlugin, jsonOf, ROOT, sleep, startServer, textOf } from "./helpers.mjs";
+import { connectPlugin, jsonOf, ROOT, sleep, startServer, testPort, textOf } from "./helpers.mjs";
 import { createMockFigma } from "./mock-figma.mjs";
 
-const PORT = 3903;
+const PORT = testPort(3903);
 let server;
 let plugin;
 let figma;
@@ -63,6 +63,20 @@ test("property changes are reverted, and the user's own edits survive", async ()
   assert.equal(box.name, "box");
   assert.equal(box.fills.length, 1);
   assert.equal(box.opacity, 0.5, "the user's edit is kept");
+});
+
+test("a failing call that set a Dev Mode status is reverted completely", async () => {
+  // Figma ends the undo step on every status change; one undo is not enough then.
+  const id = jsonOf(await server.call("execute_code", { code: 'const f = figma.createFrame(); f.name = "Screen"; return f.id;' })).result;
+  const screen = await figma.getNodeByIdAsync(id);
+  screen.opacity = 0.5;
+  figma.commitUndo();
+
+  const failed = await server.call("execute_code", {
+    code: `const n = await figma.getNodeByIdAsync("${id}"); n.name = "a"; n.devStatus = { type: "READY_FOR_DEV" }; n.x = 9; n.devStatus = { type: "COMPLETED" }; n.y = 9; throw new Error("late");`,
+  });
+  assert.match(textOf(failed), /All changes made by this call were undone/);
+  assert.deepEqual([screen.name, screen.x, screen.y, screen.devStatus, screen.opacity], ["Screen", 0, 0, null, 0.5]);
 });
 
 test("a call that changes nothing leaves no undo step", async () => {
