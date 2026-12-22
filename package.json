@@ -8,11 +8,13 @@
     "figma-mcp-bridge": "dist/server.js"
   },
   "scripts": {
-    "build": "npm run build:server && npm run build:plugin",
+    "setup": "bun install && bun run build && bun link",
+    "build": "bun run build:server && bun run build:plugin",
     "build:server": "tsc -p tsconfig.json",
     "build:plugin": "tsc -p plugin/tsconfig.json --noEmit && esbuild plugin/src/code.ts --bundle --target=es2017 --outfile=plugin/code.js",
-    "start": "node dist/server.js",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "start": "bun dist/server.js",
+    "test": "bun run build && bun test --timeout 30000 ./test/",
+    "test:node": "bun run build && node --test test/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

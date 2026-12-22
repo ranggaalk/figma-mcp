@@ -8,22 +8,25 @@ Agent ⇄ MCP (stdio) ⇄ dist/server.js ⇄ WebSocket localhost:3055 ⇄ plugin
 
 ## Setup
 
-1. Build:
+1. Pasang [Bun](https://bun.sh), lalu dari folder repo:
 
    ```bash
-   npm install
-   npm run build
+   bun run setup
    ```
+
+   Perintah ini menjalankan `bun install`, `bun run build`, dan `bun link`. `bun link` memasang perintah global `figma-mcp-bridge` di `~/.bun/bin` (Windows: `%USERPROFILE%\.bun\bin`) yang menunjuk ke repo ini, jadi build berikutnya langsung terpakai tanpa link ulang.
 
 2. Pasang plugin di **Figma desktop**: buka file desain → `Plugins` → `Development` → `Import plugin from manifest…` → pilih `plugin/manifest.json`.
 
    Dari Windows, folder repo di WSL terlihat sebagai `\\wsl.localhost\<distro>\<path repo>\plugin\`, misalnya `\\wsl.localhost\Ubuntu-24.04\home\nama\Projects\figma-mcp\plugin\`. Kalau Figma tidak mau membaca path itu, salin `manifest.json`, `code.js`, dan `ui.html` ke folder Windows lalu import dari sana.
 
-3. Daftarkan MCP server ke agent. Untuk Claude Code, `.mcp.json` di repo ini menunjuk ke `dist/server.js` dengan path absolut; sesuaikan path itu kalau repo ada di tempat lain. Supaya tersedia di semua project, jalankan dari folder repo:
+3. Daftarkan MCP server ke agent. Konfigurasinya cukup nama perintah `figma-mcp-bridge`, tanpa path, jadi sama di macOS, Linux, WSL, dan Windows. `.mcp.json` di repo ini sudah memakainya. Supaya tersedia di semua project:
 
    ```bash
-   claude mcp add figma-bridge -s user -- node "$(pwd)/dist/server.js"
+   claude mcp add figma-bridge -s user -- figma-mcp-bridge
    ```
+
+   Syaratnya, `~/.bun/bin` ada di PATH (installer Bun menambahkannya ke profil shell). Kalau agent dibuka dari aplikasi desktop dan perintahnya tidak ketemu, pakai path lengkapnya, misalnya `/Users/nama/.bun/bin/figma-mcp-bridge`.
 
 ## Pemakaian
 
@@ -33,7 +36,7 @@ Agent ⇄ MCP (stdio) ⇄ dist/server.js ⇄ WebSocket localhost:3055 ⇄ plugin
 
 ### Setelah update
 
-Setelah menarik versi baru dan menjalankan `npm run build`:
+Setelah menarik versi baru dan menjalankan `bun run build`:
 
 1. Tutup jendela plugin di Figma, lalu jalankan lagi.
 2. Kalau Anda mengimpor plugin dari folder Windows, salin ulang `manifest.json`, `code.js`, dan `ui.html` lebih dulu.
@@ -182,7 +185,8 @@ Catatan teknis: di Figma, `triggerUndo()` membatalkan perubahan yang belum di-co
 ## Pengembangan
 
 ```bash
-npm test   # build, lalu tes end-to-end
+bun run test        # build, lalu tes end-to-end di Bun
+bun run test:node   # tes yang sama di Node, memakai `node --test`
 ```
 
 Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plugin/code.js`, dengan API Figma tiruan di `test/mock-figma.mjs`. Mock itu meniru aturan Figma yang sering bikin error: font harus dimuat, `FILL`/`HUG` hanya di tempat yang valid, dynamic page loading, dan semantik undo yang diamati di Figma asli.

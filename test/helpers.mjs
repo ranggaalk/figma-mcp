@@ -51,10 +51,13 @@ export async function startServer({ port, env = {} }) {
   };
 }
 
+// Origins go in `headers`, not the `origin` option: under Bun, `import "ws"`
+// gives Bun's own client, which ignores `origin` and sends no Origin header.
+
 /** Opens one WebSocket connection; resolves true when accepted, false when refused. */
 export function tryConnect(port, origin) {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { origin });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Origin: origin } });
     ws.on("open", () => {
       ws.close();
       resolve(true);
@@ -73,7 +76,7 @@ export async function connectPlugin({ port, figma = createMockFigma(), origin = 
   new Function("figma", "__html__", code)(figma, "");
 
   for (let attempt = 0; attempt < 50; attempt++) {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { origin });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Origin: origin } });
     const opened = await new Promise((resolve) => {
       ws.on("open", () => resolve(true));
       ws.on("error", () => resolve(false));
