@@ -85,7 +85,7 @@ Satu spec menggambarkan satu pohon node:
 - **Penempatan:** tanpa `parentId`, hasil ditaruh di ruang kosong di kanan konten yang ada; dengan `parentId` (dan opsional `index`), hasil disisipkan ke frame itu.
 - **Layer bebas:** `absolute: true` dengan `x`, `y` mengeluarkan node dari alur auto layout. `constraints` (`left`/`right`/`center`/`stretch`/`scale` dan `top`/`bottom`/…) mengatur cara node mengikuti parent saat ukurannya berubah, misalnya `{ "horizontal": "stretch", "vertical": "bottom" }` untuk bar di tepi bawah.
 
-`execute_code` tetap tersedia untuk hal yang butuh logika. Kodenya diturunkan ke ES2017 di server, jadi agent boleh memakai sintaks modern atau TypeScript. Di dalamnya, objek `h` menyediakan builder yang sama: `h.build`, `h.apply`, `h.setText`, `h.font`, `h.paint`, dan `h.color`. Tiga helper lain menutup jebakan Figma yang sering kena:
+`execute_code` tetap tersedia untuk hal yang butuh logika. Kodenya diturunkan ke ES2016 di server, jadi agent boleh memakai sintaks modern atau TypeScript. Di dalamnya, objek `h` menyediakan builder yang sama: `h.build`, `h.apply`, `h.setText`, `h.font`, `h.paint`, dan `h.color`. Tiga helper lain menutup jebakan Figma yang sering kena:
 
 - `h.clone(node, { parent, index })`: menyalin node. Pakai ini, bukan `node.clone()`, saat salinan masuk ke frame dengan mode variable lain (misalnya dari layar Dark ke layar Light). Salinan biasa tetap membawa warna mode asalnya.
 - `h.refreshVariables(node)`: meminta Figma menghitung ulang warna yang terikat variable pada node dan isinya. Ini perbaikan untuk temuan `stale-variable`.
@@ -167,11 +167,14 @@ Catatan teknis untuk `stale-variable`: di Figma, node hasil `clone()` yang langs
 
 - Setiap panggilan yang mengubah dokumen menjadi **satu langkah undo** (Ctrl+Z di Figma). Panggilan yang tidak mengubah apa pun tidak menambah langkah.
 - Kalau panggilan gagal atau melewati batas waktu, **semua perubahannya dibatalkan otomatis**. Langkah sebelumnya, termasuk editan manual Anda, tidak ikut terbatalkan.
+- Kode yang masih menunggu saat itu (`await`, cabang lain dari `Promise.all`, timer) **ikut dihentikan**, jadi tidak bisa lagi mengubah file setelah pembatalan. Ada dua pengecualian: panggilan API Figma yang sedang berjalan tidak bisa ditarik kembali, dan listener dari `figma.on` tidak ikut dilepas.
 - Perubahan dijalankan satu per satu, jadi dua panggilan tidak saling menyela.
 - Kode yang memanggil `figma.commitUndo()`, `figma.triggerUndo()`, atau `figma.closePlugin()` ditolak sebelum dijalankan.
 - Agent diminta memanggil `save_checkpoint` sebelum mengubah desain yang sudah ada.
 
 Catatan teknis: di Figma, `triggerUndo()` membatalkan perubahan yang belum di-commit **ditambah** satu langkah ter-commit sebelumnya, bahkan saat tidak ada perubahan baru. Karena itu rollback memasang satu perubahan penanda, meng-commit, baru membatalkan (lihat `plugin/src/mutation.ts`).
+
+JavaScript tidak bisa dihentikan dari luar, tapi kode yang menunggu hanya bisa bangun lewat callback. Karena itu setiap callback promise dan timer milik sebuah panggilan dibungkus, lalu diabaikan begitu panggilannya dibatalkan (lihat `plugin/src/run.ts`). Mekanisme ini bergantung pada target build ES2016, yang mengubah `await` menjadi callback; jangan dinaikkan ke ES2017.
 
 ## Masalah umum
 
@@ -203,6 +206,7 @@ Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plu
 | Plugin: pencarian variable/style/komponen | `plugin/src/library.ts` |
 | Plugin: pemeriksaan | `plugin/src/checks.ts` |
 | Plugin: undo dan rollback | `plugin/src/mutation.ts` |
+| Plugin: menghentikan kode yang masih menunggu | `plugin/src/run.ts` |
 | Skill bawaan (dimuat oleh `src/skills.ts`) | `skills/` |
 
 ## Batasan

@@ -413,7 +413,7 @@ server.registerTool(
       "- `figma.setCurrentPageAsync` does not finish while the Figma window is hidden (get_status: figmaWindowVisible). Work on another page through `page.loadAsync()` and `page.appendChild()` instead of switching to it.",
       "- Do not call `figma.closePlugin()` (it disconnects this bridge) or `figma.commitUndo()` / `figma.triggerUndo()` (the bridge manages undo). Code that does is rejected.",
       "",
-      "Each call is one undo step in Figma. If the code throws or times out, every change it made is rolled back automatically, so the file is unchanged and you can fix the code and run it again. Prefer several small calls over one very large script.",
+      "Each call is one undo step in Figma. If the code throws or times out, anything in it that is still waiting is stopped and every change it made is rolled back automatically, so the file is unchanged and you can fix the code and run it again. Prefer several small calls over one very large script.",
     ].join("\n"),
     inputSchema: {
       code: z.string().describe("Body of an async function. `figma`, `h` and `console` are in scope."),

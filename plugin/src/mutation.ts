@@ -1,6 +1,7 @@
 // Running commands that change the document: one undo step per command,
 // automatic rollback on failure, and one command at a time.
 
+import { Run } from "./run";
 import { errorMessage, withTimeout } from "./util";
 
 const ROLLBACK_MARKER_KEY = "mcpBridgeRollback";
@@ -53,15 +54,18 @@ export function runMutation<T>(work: () => Promise<T>, timeoutMs: number | undef
 async function mutate<T>(work: () => Promise<T>, timeoutMs: number): Promise<T> {
   // Close whatever came before, so it is never part of this command's step.
   figma.commitUndo();
+  const run = new Run();
   try {
     const result = await withTimeout(
-      work(),
+      run.within(work),
       timeoutMs,
       () => new Error(`Did not finish within ${timeoutMs} ms (for example an await that never resolves).`),
     );
     figma.commitUndo();
     return result;
   } catch (err) {
+    // Before the rollback: work that is still waiting must not change the file after it.
+    run.stop();
     const message = errorMessage(err);
     if (rollback()) {
       throw new RolledBackError(`${message}\n\nAll changes made by this call were undone; the file is as it was before the call.`);

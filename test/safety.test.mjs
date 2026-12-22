@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
-import { connectPlugin, jsonOf, ROOT, startServer, textOf } from "./helpers.mjs";
+import { connectPlugin, jsonOf, ROOT, sleep, startServer, textOf } from "./helpers.mjs";
 import { createMockFigma } from "./mock-figma.mjs";
 
 const PORT = 3903;
@@ -93,6 +93,87 @@ test("a call that never finishes is rolled back and does not block later calls",
   const next = await server.call("execute_code", { code: 'figma.createRectangle().name = "after"; return 1;' });
   assert.equal(next.isError, undefined, textOf(next));
   assert.deepEqual(names(), ["after"]);
+});
+
+test("a call that timed out does nothing more when its wait ends", async () => {
+  const late = await server.call("execute_code", {
+    code: `
+      const box = figma.createRectangle();
+      box.name = "half-done";
+      try {
+        await new Promise((r) => setTimeout(r, 1300));
+        figma.createRectangle().name = "after await";
+      } finally {
+        figma.createRectangle().name = "finally";
+      }`,
+    timeoutMs: 1000,
+  });
+  assert.equal(late.isError, true);
+  assert.match(textOf(late), /Did not finish within 1000 ms/);
+  const depth = figma._test.undoDepth();
+  const next = await server.call("execute_code", { code: 'figma.createRectangle().name = "next";' });
+  assert.equal(next.isError, undefined, textOf(next));
+  await sleep(600);
+  assert.deepEqual(names(), ["next"]);
+  figma.commitUndo();
+  assert.equal(figma._test.undoDepth(), depth + 1, "only the later call left an undo step");
+});
+
+// When one branch of a Promise.all fails, the call fails at once while the other
+// branches are still waiting. Each entry is one way for code to come back later.
+const COMES_BACK_LATER = {
+  "async function": "(async () => { await wait(50); mark(); })()",
+  "caught error": "(async () => { try { await wait(50).then(() => { throw 1; }); } catch { mark(); } })()",
+  "for await": "(async () => { for await (const _ of (async function* () { await wait(50); yield 1; })()) mark(); })()",
+  "then on a promise": "wait(50).then(mark)",
+  "then on a Figma promise": 'figma.getNodeByIdAsync("slow").then(mark)',
+  "builder helper": 'h.build({ type: "text", text: "built late" })',
+  "nested timers": "new Promise(() => setTimeout(() => setTimeout(mark, 25), 25))",
+  interval: "new Promise(() => setInterval(mark, 50))",
+};
+
+for (const [name, branch] of Object.entries(COMES_BACK_LATER)) {
+  test(`after a failed call nothing continues: ${name}`, async () => {
+    const id = jsonOf(await server.call("execute_code", { code: 'const r = figma.createRectangle(); r.name = "box"; return r.id;' })).result;
+    const { getNodeByIdAsync, loadFontAsync } = figma;
+    figma.getNodeByIdAsync = async (nodeId) => (nodeId === "slow" ? sleep(50) : getNodeByIdAsync.call(figma, nodeId));
+    figma.loadFontAsync = async (font) => {
+      await sleep(50);
+      return loadFontAsync.call(figma, font);
+    };
+    try {
+      const failed = await server.call("execute_code", {
+        code: `
+          const box = await figma.getNodeByIdAsync("${id}");
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          const mark = () => { box.name = "changed late"; };
+          await Promise.all([${branch}, (async () => { await wait(10); throw new Error("one branch failed"); })()]);`,
+      });
+      assert.equal(failed.isError, true);
+      assert.match(textOf(failed), /one branch failed/);
+      await sleep(150);
+      assert.deepEqual(names(), ["box"]);
+    } finally {
+      Object.assign(figma, { getNodeByIdAsync, loadFontAsync });
+    }
+  });
+}
+
+test("the same code runs to the end when nothing fails", async () => {
+  for (const [name, branch] of Object.entries(COMES_BACK_LATER)) {
+    if (name === "nested timers" || name === "interval" || name === "then on a Figma promise") continue;
+    const ok = await server.call("execute_code", {
+      code: `
+        const box = figma.createRectangle();
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const mark = () => { box.name = "changed"; };
+        await ${branch};
+        return figma.currentPage.children.map((n) => n.name);`,
+    });
+    assert.equal(ok.isError, undefined, `${name}: ${textOf(ok)}`);
+    const expected = name === "builder helper" ? "built late" : "changed";
+    assert.ok(jsonOf(ok).result.includes(expected), `${name}: ${textOf(ok)}`);
+  }
 });
 
 test("mutations run one at a time and never interleave", async () => {
