@@ -1,6 +1,6 @@
 {
   "name": "figma-mcp-bridge",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "MCP server that lets AI agents design in Figma through a local plugin bridge (no Figma REST API, no access token).",
   "private": true,
   "type": "module",
@@ -8,13 +8,16 @@
     "figma-mcp-bridge": "dist/server.js"
   },
   "scripts": {
-    "build": "npm run build:server && npm run build:plugin",
+    "setup": "bun install && bun run build && bun link",
+    "build": "bun run build:server && bun run build:plugin",
     "build:server": "tsc -p tsconfig.json",
-    "build:plugin": "tsc -p plugin/tsconfig.json --noEmit && esbuild plugin/src/code.ts --bundle --target=es2017 --outfile=plugin/code.js",
-    "start": "node dist/server.js",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "build:plugin": "tsc -p plugin/tsconfig.json --noEmit && esbuild plugin/src/code.ts --bundle --target=es2016 --outfile=plugin/code.js",
+    "start": "bun dist/server.js",
+    "test": "bun run build && bun test --timeout 30000 ./test/",
+    "test:node": "bun run build && node --test test/*.test.mjs"
   },
   "dependencies": {
+    "@iconify-json/lucide": "^1.2.168",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "esbuild": "^0.28.2",
     "ws": "^8.22.2",

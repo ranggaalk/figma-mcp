@@ -2,7 +2,9 @@ import { transform } from "esbuild";
 
 /**
  * Figma's plugin sandbox rejects some newer syntax (optional chaining, object
- * spread, …), so agent-written code is lowered to ES2017 before it is sent.
+ * spread, …), so agent-written code is lowered before it is sent. ES2016 rather
+ * than ES2017 turns `await` into promise callbacks, which lets the plugin stop
+ * code that is still waiting when its call is rolled back (plugin/src/run.ts).
  * The TypeScript loader also strips any type annotations the agent adds.
  *
  * `dataJson` (the text of a JSON file, from execute_code's dataPath) becomes the constant `data` inside the function.
@@ -25,7 +27,7 @@ export async function compileSnippet(code: string, dataJson?: string): Promise<s
   const data = dataJson === undefined ? "" : ` const data = JSON.parse(${literal(dataJson)});`;
   const wrapped = `var __figmaBridgeMain = async function (figma, console, h) {${data}\n${code}\n};`;
   try {
-    const { code: compiled } = await transform(wrapped, { loader: "ts", target: "es2017" });
+    const { code: compiled } = await transform(wrapped, { loader: "ts", target: "es2016" });
     return compiled;
   } catch (err) {
     const errors = (err as { errors?: Array<{ text: string; location?: { line: number; column: number } | null }> })

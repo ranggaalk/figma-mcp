@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import WebSocket from "ws";
-import { connectPlugin, jsonOf, sleep, startServer, textOf, tryConnect } from "./helpers.mjs";
+import { connectPlugin, jsonOf, sleep, startServer, testPort, textOf, tryConnect } from "./helpers.mjs";
 
-const PORT = 3901;
+const PORT = testPort(3901);
 let server;
 
 before(async () => {
@@ -104,7 +104,7 @@ test("oversized results are truncated", async () => {
 test("an outdated plugin is reported, and unknown commands explained", async () => {
   // Stand-in for an old plugin build: says hello with an old version and
   // knows no commands.
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { origin: "null" });
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Origin: "null" } });
   await new Promise((resolve) => ws.on("open", resolve));
   ws.send(JSON.stringify({ type: "hello", info: { fileName: "Old", pageName: "P", editorType: "figma", pluginVersion: "0.0.1" } }));
   ws.on("message", (data) => {

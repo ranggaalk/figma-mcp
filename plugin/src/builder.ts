@@ -18,23 +18,18 @@ import {
 } from "./fonts";
 import { findComponent, findStyle, findVariable, textLayerNames, type ComponentLike, type StyleKind } from "./library";
 import { parseColor, shadowEffect, solid, SHADOW_KEYS, type ShadowSpec } from "./paint";
-import { closest, errorMessage, safe, type Json } from "./util";
-
-export class SpecError extends Error {}
-
-function fail(path: string, message: string): never {
-  throw new SpecError(`${path}: ${message}`);
-}
+import { errorMessage, safe, type Json } from "./util";
+import { boolean, checkKeys, fail, isObject, letterSpacing, lineHeight, number, oneOf, SpecError, string, wholeNumber } from "./validate";
 
 type Size = number | "fill" | "hug";
-type Layout = "VERTICAL" | "HORIZONTAL" | "NONE";
+type Layout = "VERTICAL" | "HORIZONTAL" | "GRID" | "NONE";
 type Kind = "frame" | "component" | "text" | "rect" | "ellipse" | "line" | "svg" | "instance" | "shape" | "group";
 
 // ------------------------------------------------------------------ keys
 
-const COMMON_KEYS = ["name", "width", "height", "x", "y", "absolute", "constraints", "opacity", "visible"];
+const COMMON_KEYS = ["name", "width", "height", "x", "y", "absolute", "constraints", "opacity", "visible", "columnSpan", "rowSpan"];
 const BOX_KEYS = ["fill", "stroke", "strokeWeight", "radius", "shadow", "effectStyle"];
-const FRAME_KEYS = ["layout", "gap", "padding", "align", "crossAlign", "wrap", "rowGap", "clip"];
+const FRAME_KEYS = ["layout", "columns", "rows", "gap", "padding", "align", "crossAlign", "wrap", "rowGap", "clip"];
 const TEXT_KEYS = [
   "text",
   "spans",
@@ -110,78 +105,7 @@ function kindOfNode(node: BaseNode): Kind | undefined {
 
 // ------------------------------------------------------------ validation
 
-function isObject(value: unknown): value is Record<string, any> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-const SYNONYMS: Record<string, string> = {
-  background: "fill",
-  backgroundColor: "fill",
-  bg: "fill",
-  border: "stroke",
-  borderColor: "stroke",
-  borderWidth: "strokeWeight",
-  borderRadius: "radius",
-  cornerRadius: "radius",
-  fontSize: "size",
-  fontWeight: "weight",
-  fontFamily: "font",
-  characters: "text",
-  content: "text",
-  itemSpacing: "gap",
-  spacing: "gap",
-  direction: "layout",
-  layoutMode: "layout",
-  justify: "align",
-  justifyContent: "align",
-  alignItems: "crossAlign",
-  fills: "fill",
-  textColor: "color",
-  textAlign: "align",
-  boxShadow: "shadow",
-  variants: "variant",
-  properties: "props",
-  overrides: "texts",
-  pin: "constraints",
-  constraint: "constraints",
-};
-
-function checkKeys(object: Record<string, unknown>, allowed: string[], path: string, what: string): void {
-  for (const key of Object.keys(object)) {
-    if (allowed.indexOf(key) !== -1) continue;
-    const synonym = SYNONYMS[key];
-    const hint = synonym && allowed.indexOf(synonym) !== -1 ? synonym : closest(key, allowed);
-    fail(
-      `${path}.${key}`,
-      `unknown property for ${what}` + (hint ? ` (did you mean "${hint}"?)` : "") + `. Allowed: ${allowed.join(", ")}`,
-    );
-  }
-}
-
-function number(value: unknown, path: string, min = -Infinity, max = Infinity): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) fail(path, `must be a number, got ${JSON.stringify(value)}`);
-  if (value < min || value > max) fail(path, `must be between ${min} and ${max}, got ${value}`);
-  return value;
-}
-
-function boolean(value: unknown, path: string): boolean {
-  if (typeof value !== "boolean") fail(path, `must be true or false, got ${JSON.stringify(value)}`);
-  return value;
-}
-
-function string(value: unknown, path: string): string {
-  if (typeof value !== "string") fail(path, `must be a string, got ${JSON.stringify(value)}`);
-  return value;
-}
-
-function oneOf<T extends string>(value: unknown, options: Record<string, T>, path: string): T {
-  if (typeof value !== "string" || !Object.prototype.hasOwnProperty.call(options, value)) {
-    fail(path, `must be one of ${Object.keys(options).map((o) => JSON.stringify(o)).join(", ")}, got ${JSON.stringify(value)}`);
-  }
-  return options[value];
-}
-
-const LAYOUTS: Record<string, Layout> = { vertical: "VERTICAL", horizontal: "HORIZONTAL", none: "NONE" };
+const LAYOUTS: Record<string, Layout> = { vertical: "VERTICAL", horizontal: "HORIZONTAL", grid: "GRID", none: "NONE" };
 const ALIGN: Record<string, "MIN" | "CENTER" | "MAX" | "SPACE_BETWEEN"> = {
   start: "MIN",
   center: "CENTER",
@@ -211,22 +135,6 @@ const CONSTRAINTS: Record<"horizontal" | "vertical", Record<string, ConstraintTy
   horizontal: { left: "MIN", right: "MAX", center: "CENTER", stretch: "STRETCH", scale: "SCALE" },
   vertical: { top: "MIN", bottom: "MAX", center: "CENTER", stretch: "STRETCH", scale: "SCALE" },
 };
-
-function lineHeight(value: unknown, path: string): LineHeight {
-  if (value === "auto") return { unit: "AUTO" };
-  if (typeof value === "string" && /^\d+(\.\d+)?%$/.test(value)) return { unit: "PERCENT", value: parseFloat(value) };
-  if (typeof value === "number" && value > 0) {
-    // CSS habit: 1.5 means 150%.
-    return value <= 3 ? { unit: "PERCENT", value: Math.round(value * 1000) / 10 } : { unit: "PIXELS", value };
-  }
-  fail(path, 'must be pixels (24), a multiplier up to 3 (1.5), a percentage ("150%") or "auto"');
-}
-
-function letterSpacing(value: unknown, path: string): LetterSpacing {
-  if (typeof value === "number" && Number.isFinite(value)) return { unit: "PIXELS", value };
-  if (typeof value === "string" && /^-?\d+(\.\d+)?%$/.test(value)) return { unit: "PERCENT", value: parseFloat(value) };
-  fail(path, 'must be pixels (0.5) or a percentage ("-2%")');
-}
 
 // ------------------------------------------------------------- resources
 
@@ -355,6 +263,8 @@ class Resources {
 type PaintPlan = { paints: Paint[] } | { variable: string } | { style: string };
 /** A number, or a binding to a number variable. */
 type NumberPlan = number | { variable: string };
+/** One column or row of a grid. */
+type Track = { type: "FLEX" | "HUG" } | { type: "FIXED"; value: number };
 
 interface SpanPlan {
   length: number;
@@ -414,11 +324,68 @@ interface Plan {
   wrap?: boolean;
   rowGap?: NumberPlan;
   clip?: boolean;
+  columns?: Track[];
+  rows?: Track[];
+  columnSpan?: number;
+  rowSpan?: number;
   text?: TextPlan;
   svg?: string;
   svgColor?: PaintPlan;
   instance?: InstancePlan;
   children?: Plan[];
+  /** Grid only: where each child goes, when the grid cannot simply flow. */
+  cells?: GridCells;
+}
+
+interface GridCells {
+  rowCount: number;
+  /** One per child; undefined for absolute children, which take no cell. */
+  at: Array<{ row: number; column: number } | undefined>;
+}
+
+/**
+ * Places children the way CSS `grid-auto-flow: row` does. Figma can flow items by
+ * itself, but it refuses a span that does not fit in the rest of the row instead of
+ * moving the item to the next one, and a row span past the last row. Only for those
+ * grids are the cells worked out here; others keep Figma's own flow.
+ */
+function placeInGrid(children: Plan[], columnCount: number): GridCells | undefined {
+  const taken: Record<string, boolean> = {};
+  const at: GridCells["at"] = [];
+  let row = 0;
+  let column = 0;
+  let rowCount = 0;
+  let needsCells = false;
+  for (const child of children) {
+    if (child.absolute) {
+      at.push(undefined);
+      continue;
+    }
+    const wide = child.columnSpan || 1;
+    const tall = child.rowSpan || 1;
+    if (wide > columnCount) fail(`${child.path}.columnSpan`, `is ${wide}, but the grid has ${columnCount} column${columnCount === 1 ? "" : "s"}`);
+    const free = () => {
+      for (let r = row; r < row + tall; r++) for (let c = column; c < column + wide; c++) if (taken[`${r},${c}`]) return false;
+      return true;
+    };
+    while (column + wide > columnCount || !free()) {
+      if (column + wide > columnCount) {
+        needsCells = true;
+        row++;
+        column = 0;
+      } else column++;
+    }
+    if (tall > 1) needsCells = true;
+    for (let r = row; r < row + tall; r++) for (let c = column; c < column + wide; c++) taken[`${r},${c}`] = true;
+    at.push({ row, column });
+    rowCount = Math.max(rowCount, row + tall);
+    column += wide;
+    if (column === columnCount) {
+      row++;
+      column = 0;
+    }
+  }
+  return needsCells ? { rowCount, at } : undefined;
 }
 
 interface Context {
@@ -490,6 +457,11 @@ function planCommon(spec: Record<string, any>, plan: Plan, ctx: Context): void {
       fail(`${path}.${axis}`, "the parent has auto layout, which positions this node; set absolute: true to place it freely");
     }
   }
+  for (const key of ["columnSpan", "rowSpan"] as const) {
+    if (spec[key] === undefined) continue;
+    if (ctx.parentLayout !== "GRID" || absolute) fail(`${path}.${key}`, 'only applies inside a parent with layout "grid"');
+    plan[key] = wholeNumber(spec[key], `${path}.${key}`, 1, 100);
+  }
   if (spec.constraints !== undefined) {
     const at = `${path}.constraints`;
     if (!isObject(spec.constraints)) fail(at, 'must be an object such as { "horizontal": "stretch", "vertical": "bottom" }');
@@ -542,6 +514,21 @@ function planBox(spec: Record<string, any>, plan: Plan, ctx: Context): void {
   }
 }
 
+/** `3`, or one size per track: a number of pixels, "fill" (a share of the free space) or "hug". */
+function planTracks(value: unknown, path: string): Track[] {
+  if (typeof value === "number") {
+    const count = wholeNumber(value, path, 1, 100);
+    return Array.from({ length: count }, (): Track => ({ type: "FLEX" }));
+  }
+  if (!Array.isArray(value) || value.length === 0) fail(path, 'must be a number of tracks, or a list of sizes such as [240, "fill", "hug"]');
+  return value.map((size: unknown, i: number): Track => {
+    if (size === "fill") return { type: "FLEX" };
+    if (size === "hug") return { type: "HUG" };
+    if (typeof size === "number") return { type: "FIXED", value: number(size, `${path}[${i}]`, 0.01) };
+    fail(`${path}[${i}]`, 'must be a number of pixels, "fill" or "hug"');
+  });
+}
+
 function planFrame(spec: Record<string, any>, plan: Plan, ctx: Context): void {
   const { path } = plan;
   const { resources } = ctx;
@@ -551,6 +538,19 @@ function planFrame(spec: Record<string, any>, plan: Plan, ctx: Context): void {
   const autoLayoutOnly = (key: string) => {
     if (layout === "NONE") fail(`${path}.${key}`, 'only applies with auto layout; set layout to "vertical" or "horizontal"');
   };
+  for (const key of ["columns", "rows"] as const) {
+    if (spec[key] === undefined) continue;
+    if (layout !== "GRID") fail(`${path}.${key}`, 'only applies to layout "grid"');
+    plan[key] = planTracks(spec[key], `${path}.${key}`);
+  }
+  if (plan.layout === "GRID" && !plan.columns && !(ctx.existing && (ctx.existing as FrameNode).layoutMode === "GRID")) {
+    fail(path, 'a grid needs "columns": a number, or a list of sizes such as [240, "fill"]');
+  }
+  if (layout === "GRID") {
+    for (const key of ["align", "crossAlign"]) {
+      if (spec[key] !== undefined) fail(`${path}.${key}`, 'does not apply to layout "grid"; size the children with width "fill" instead');
+    }
+  }
 
   if (spec.gap !== undefined) {
     autoLayoutOnly("gap");
@@ -578,7 +578,9 @@ function planFrame(spec: Record<string, any>, plan: Plan, ctx: Context): void {
     if (plan.wrap && layout !== "HORIZONTAL") fail(`${path}.wrap`, 'only applies to layout "horizontal"');
   }
   if (spec.rowGap !== undefined) {
-    if (!plan.wrap && !(ctx.existing && (ctx.existing as FrameNode).layoutWrap === "WRAP")) fail(`${path}.rowGap`, "only applies with wrap: true");
+    if (layout !== "GRID" && !plan.wrap && !(ctx.existing && (ctx.existing as FrameNode).layoutWrap === "WRAP")) {
+      fail(`${path}.rowGap`, 'only applies with wrap: true or layout "grid"');
+    }
     plan.rowGap = planNumber(spec.rowGap, `${path}.rowGap`, resources);
   }
   if (spec.clip !== undefined) plan.clip = boolean(spec.clip, `${path}.clip`);
@@ -862,7 +864,7 @@ function planSize(spec: Record<string, any>, plan: Plan, ctx: Context): void {
       plan[axis] = number(value, at, 0.01);
     } else if (value === "fill") {
       if (!inAutoLayout) {
-        fail(at, absolute ? '"fill" does not apply to absolute children' : '"fill" needs a parent with auto layout (layout "vertical" or "horizontal")');
+        fail(at, absolute ? '"fill" does not apply to absolute children' : '"fill" needs a parent with auto layout (layout "vertical", "horizontal" or "grid")');
       }
       if (plan.kind === "svg") fail(at, "icons keep their aspect ratio; give a number of pixels");
       plan[axis] = "fill";
@@ -920,6 +922,9 @@ function planNode(spec: unknown, path: string, ctx: Context): Plan {
   if (typeof type !== "string" || !SPEC_KEYS[type]) {
     fail(`${path}.type`, `must be one of ${Object.keys(SPEC_KEYS).map((t) => JSON.stringify(t)).join(", ")}, got ${JSON.stringify(type)}`);
   }
+  if (type === "svg" && spec.icon !== undefined) {
+    fail(`${path}.icon`, "icon names only work in build_design. In execute_code, pass the markup as svg; find_icons returns it with withSvg: true");
+  }
   checkKeys(spec, SPEC_KEYS[type], path, `a ${type}`);
   const plan: Plan = { path, kind: type as Kind };
   planCommon(spec, plan, ctx);
@@ -934,6 +939,7 @@ function planNode(spec: unknown, path: string, ctx: Context): Plan {
         if (!Array.isArray(spec.children)) fail(`${path}.children`, "must be an array of node specs");
         const childCtx: Context = { ...ctx, parentLayout: plan.layout || "NONE", existing: undefined };
         plan.children = spec.children.map((child: unknown, i: number) => planNode(child, `${path}.children[${i}]`, childCtx));
+        if (plan.layout === "GRID") plan.cells = placeInGrid(plan.children, (plan.columns as Track[]).length);
       }
       break;
     }
@@ -1098,8 +1104,36 @@ async function applyBox(node: SceneNode, plan: Plan, creating: boolean, resource
 }
 
 function applyFrame(node: FrameNode | ComponentNode | InstanceNode, plan: Plan, resources: Resources): void {
-  if (plan.layout !== undefined && node.layoutMode !== plan.layout) node.layoutMode = plan.layout;
-  if (plan.gap !== undefined) applyNumber(node, "itemSpacing", plan.gap, resources);
+  let before: Sizing | undefined;
+  if (plan.layout !== undefined && node.layoutMode !== plan.layout) {
+    if (node.layoutMode !== "NONE" && plan.layout !== "NONE" && (node.layoutMode === "GRID" || plan.layout === "GRID")) {
+      before = { horizontal: node.layoutSizingHorizontal, vertical: node.layoutSizingVertical, width: node.width, height: node.height };
+    }
+    node.layoutMode = plan.layout;
+    if (plan.layout === "GRID") {
+      // Children take the next free cell and rows come and go with them, like CSS.
+      node.gridItemsPositioning = "ROW_AUTO_FLOW";
+      node.gridAutoTracks = "ROWS";
+    }
+  }
+  const isGrid = node.layoutMode === "GRID";
+  if (plan.columns) {
+    node.gridColumnCount = plan.columns.length;
+    applyTracks(node.gridColumnSizes, plan.columns);
+  }
+  if (plan.rows || plan.cells) {
+    if (plan.cells) node.gridItemsPositioning = "MANUAL";
+    node.gridAutoTracks = "NONE";
+    node.gridRowCount = Math.max(plan.rows ? plan.rows.length : 1, plan.cells ? plan.cells.rowCount : 1);
+    if (plan.rows) applyTracks(node.gridRowSizes, plan.rows);
+  }
+  if (before) restoreSizing(node, before);
+  if (plan.gap !== undefined) {
+    if (isGrid) {
+      applyNumber(node, "gridColumnGap", plan.gap, resources);
+      if (plan.rowGap === undefined) applyNumber(node, "gridRowGap", plan.gap, resources);
+    } else applyNumber(node, "itemSpacing", plan.gap, resources);
+  }
   if (plan.padding !== undefined) {
     const sides: VariableBindableNodeField[] = ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"];
     sides.forEach((side, i) => applyNumber(node, side, (plan.padding as NumberPlan[])[i], resources));
@@ -1107,8 +1141,47 @@ function applyFrame(node: FrameNode | ComponentNode | InstanceNode, plan: Plan, 
   if (plan.align !== undefined) node.primaryAxisAlignItems = plan.align;
   if (plan.crossAlign !== undefined) node.counterAxisAlignItems = plan.crossAlign;
   if (plan.wrap !== undefined) node.layoutWrap = plan.wrap ? "WRAP" : "NO_WRAP";
-  if (plan.rowGap !== undefined) applyNumber(node, "counterAxisSpacing", plan.rowGap, resources);
+  if (plan.rowGap !== undefined) applyNumber(node, isGrid ? "gridRowGap" : "counterAxisSpacing", plan.rowGap, resources);
   if (plan.clip !== undefined) node.clipsContent = plan.clip;
+}
+
+interface Sizing {
+  horizontal: FrameNode["layoutSizingHorizontal"];
+  vertical: FrameNode["layoutSizingVertical"];
+  width: number;
+  height: number;
+}
+
+/**
+ * Found in Figma: turning auto layout into a grid fixes both axes, and turning a grid
+ * back into a row or column swaps them. The frame should keep hugging what it hugged.
+ */
+function restoreSizing(node: FrameNode | ComponentNode | InstanceNode, before: Sizing): void {
+  const fixed = { width: before.horizontal === "FIXED", height: before.vertical === "FIXED" };
+  if (fixed.width) node.layoutSizingHorizontal = "FIXED";
+  if (fixed.height) node.layoutSizingVertical = "FIXED";
+  if (fixed.width || fixed.height) node.resize(fixed.width ? before.width : node.width, fixed.height ? before.height : node.height);
+  if (!fixed.width) node.layoutSizingHorizontal = before.horizontal;
+  if (!fixed.height) node.layoutSizingVertical = before.vertical;
+}
+
+function applyTracks(tracks: GridTrackSize[], plan: Track[]): void {
+  plan.forEach((size, i) => {
+    tracks[i].type = size.type;
+    if (size.type === "FIXED") tracks[i].value = size.value;
+  });
+}
+
+/** Right after the node lands in its cell: a span needs the cells next to it to be free still. */
+function applySpans(node: SceneNode, plan: Plan): void {
+  for (const [key, field] of [["columnSpan", "gridColumnSpan"], ["rowSpan", "gridRowSpan"]] as const) {
+    if (plan[key] === undefined) continue;
+    try {
+      (node as FrameNode)[field] = plan[key] as number;
+    } catch (err) {
+      fail(`${plan.path}.${key}`, `could not be applied: ${errorMessage(err)}`);
+    }
+  }
 }
 
 async function applyText(node: TextNode, text: TextPlan, resources: Resources): Promise<void> {
@@ -1242,12 +1315,15 @@ async function buildPlan(
   index: number | undefined,
   resources: Resources,
   created: CreatedNode[],
+  cell?: { row: number; column: number },
 ): Promise<SceneNode> {
   const topLevel = parent.type === "PAGE";
   const node = await createNode(plan, resources, topLevel);
   applyCommon(node, plan);
-  if (index !== undefined) parent.insertChild(index, node);
+  if (cell) (parent as FrameNode).appendChildAt(node, cell.row, cell.column);
+  else if (index !== undefined) parent.insertChild(index, node);
   else parent.appendChild(node);
+  applySpans(node, plan);
   // Absolute positioning first: it decides whether FILL is allowed.
   if (plan.absolute) (node as FrameNode).layoutPositioning = "ABSOLUTE";
   applySize(node, plan, isAutoLayout(parent) && parent.type !== "PAGE" && !plan.absolute);
@@ -1255,7 +1331,10 @@ async function buildPlan(
   if (plan.y !== undefined) node.y = plan.y;
   applyConstraints(node, plan);
   created.push({ path: plan.path, id: node.id, name: node.name, type: node.type });
-  for (const child of plan.children || []) await buildPlan(child, node as FrameNode, undefined, resources, created);
+  const children = plan.children || [];
+  for (let i = 0; i < children.length; i++) {
+    await buildPlan(children[i], node as FrameNode, undefined, resources, created, plan.cells && plan.cells.at[i]);
+  }
   return node;
 }
 
@@ -1341,6 +1420,7 @@ export async function updateNodes(
     }
     if (node.type === "INSTANCE" && plan.instance) applyInstance(node, plan.instance);
     applyPosition(node, plan);
+    applySpans(node, plan);
     const parent = node.parent;
     applySize(node, plan, !!parent && parent.type !== "PAGE" && isAutoLayout(parent) && (node as any).layoutPositioning !== "ABSOLUTE");
     applyConstraints(node, plan);

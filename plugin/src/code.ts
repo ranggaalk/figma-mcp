@@ -2,16 +2,30 @@
 // sandbox, which has the `figma` API but no network access. The UI iframe
 // (ui.html) owns the WebSocket and relays messages to and from this file.
 
-import { BUILD_TIMEOUT_MS, PLUGIN_VERSION, type CommandMessage, type CommandName, type CommandParams } from "../../src/protocol";
+import { BUILD_TIMEOUT_MS, LONG_TIMEOUT_MS, PLUGIN_VERSION, type CommandMessage, type CommandName, type CommandParams } from "../../src/protocol";
+import { auditDesignSystem } from "./audit";
 import { buildDesign, describeCreated, updateNodes } from "./builder";
+import { getChanges, watchPage } from "./changes";
 import { checkDesign, quickCheck } from "./checks";
+import { getCodeContext } from "./code-context";
+import { createComponentSet } from "./components";
+import { applyCopy, readCopy } from "./copy";
+import { fillFromData } from "./data";
 import { findNodes } from "./find";
 import { executeCode } from "./execute";
-import { exportNode, findNodeIn, isWindowHidden, screenshotOf, setWindowHidden, topLevelOf } from "./export";
+import { exportAsset, exportNode, findNodeIn, isWindowHidden, screenshotOf, setWindowHidden, topLevelOf } from "./export";
+import { fixDesign } from "./fix";
+import { listFonts } from "./fonts";
+import { linkPrototype, prepareHandoff } from "./handoff";
 import { placeImage } from "./images";
+import { editLayers, targetNode } from "./layers";
 import { getComponents, libraryVariables, librarySnapshot } from "./library";
-import { runMutation } from "./mutation";
+import { ENDS_UNDO_STEP, runDiscarded, runMutation } from "./mutation";
+import { previewDesign } from "./preview";
 import { MAX_CHILDREN, serializeEffect, serializeNode, serializePaints, serializeVariableValue, summarize } from "./serialize";
+import { showInFigma } from "./show";
+import { defineTokens, getTokens } from "./tokens";
+import { replaceUsages, findUsages } from "./usages";
 import { clampDepth, errorMessage, requireNode, type Json } from "./util";
 
 figma.showUI(__html__, { width: 300, height: 240, themeColors: true });
@@ -32,7 +46,11 @@ function sendHello(): void {
   });
 }
 
-figma.on("currentpagechange", sendHello);
+figma.on("currentpagechange", () => {
+  sendHello();
+  watchPage(figma.currentPage);
+});
+watchPage(figma.currentPage);
 
 figma.ui.onmessage = async (msg: any) => {
   if (!msg || typeof msg !== "object") return;
@@ -78,19 +96,23 @@ const handlers: Handlers = {
   export_node: exportNode,
   find_nodes: findNodes,
 
-  check_design: async (params) => {
-    let root: BaseNode | undefined;
-    if (params.nodeId) root = await requireNode(params.nodeId);
-    else root = figma.currentPage.selection[0];
-    if (!root) throw new Error("Nothing is selected in Figma. Pass a nodeId, or ask the user to select a frame.");
-    if (root.type === "DOCUMENT" || root.type === "PAGE") throw new Error("Check a frame or another node, not a whole page.");
-    return (await checkDesign(root as SceneNode, params.maxIssues, params.minSeverity)).json;
-  },
+  check_design: async (params) => (await checkDesign(await targetNode(params.nodeId, "a frame"), params.maxIssues, params.minSeverity)).json,
+
+  get_tokens: getTokens,
+  audit_design_system: auditDesignSystem,
+  find_usages: findUsages,
+  list_fonts: listFonts,
+  read_copy: readCopy,
+  get_code_context: getCodeContext,
+  export_asset: exportAsset,
+  get_changes: getChanges,
+  // Moves the user's view and selection, not the document, so there is nothing to undo.
+  show_in_figma: showInFigma,
 
   // Commands that change the document go through runMutation: one at a time,
   // one undo step each, rolled back on failure.
   execute_code: async (params) => {
-    const outcome = await runMutation(() => executeCode(params), params.timeoutMs);
+    const outcome = await runMutation(() => executeCode(params), params.timeoutMs, { endsUndoStep: ENDS_UNDO_STEP.test(params.compiled) });
     if (params.screenshot) {
       const node = findNodeIn(outcome.raw) || figma.currentPage.selection[0];
       outcome.json.screenshot = await screenshotOf(node && topLevelOf(node));
@@ -131,7 +153,48 @@ const handlers: Handlers = {
     if (params.screenshot) placed.json.screenshot = await screenshotOf(topLevelOf(placed.node));
     return placed.json;
   },
+
+  define_tokens: async (params) => (params.dryRun ? defineTokens(params) : runMutation(() => defineTokens(params), BUILD_TIMEOUT_MS)),
+
+  replace_usages: async (params) => {
+    if (params.dryRun) return (await replaceUsages(params)).json;
+    return finish(await runMutation(() => replaceUsages(params), LONG_TIMEOUT_MS), params.screenshot, false);
+  },
+
+  create_component_set: async (params) => {
+    const { json, node } = await runMutation(() => createComponentSet(params), BUILD_TIMEOUT_MS, { endsUndoStep: true });
+    return finish({ json, touched: [node] }, params.screenshot);
+  },
+
+  edit_layers: async (params) => finish(await runMutation(() => editLayers(params), BUILD_TIMEOUT_MS), params.screenshot),
+
+  fix_design: async (params) => {
+    if (params.dryRun) return (await fixDesign(params)).json;
+    const { json, root } = await runMutation(() => fixDesign(params), LONG_TIMEOUT_MS);
+    json.remaining = (await checkDesign(root, 1, "info", { stale: false })).summary;
+    if (params.screenshot) json.screenshot = await screenshotOf(topLevelOf(root));
+    return json;
+  },
+
+  preview_design: (params) => runDiscarded(() => previewDesign(params), LONG_TIMEOUT_MS),
+
+  fill_from_data: async (params) => finish(await runMutation(() => fillFromData(params), LONG_TIMEOUT_MS), params.screenshot),
+
+  apply_copy: async (params) => finish(await runMutation(() => applyCopy(params), LONG_TIMEOUT_MS), params.screenshot),
+
+  prepare_handoff: async (params) => (await runMutation(() => prepareHandoff(params), BUILD_TIMEOUT_MS, { endsUndoStep: params.status !== undefined })).json,
+
+  link_prototype: (params) => runMutation(() => linkPrototype(params), BUILD_TIMEOUT_MS),
 };
+
+/** What every changing command reports afterwards: new layout problems, and a screenshot if asked for. */
+async function finish({ json, touched }: { json: Json; touched: SceneNode[] }, screenshot: boolean | undefined, check = true): Promise<Json> {
+  const present = touched.filter((node) => !node.removed);
+  const problems = check ? await quickCheck(present.map(topLevelOf)) : undefined;
+  if (problems) json.check = problems;
+  if (screenshot) json.screenshot = await screenshotOf(present[0] && topLevelOf(present[0]));
+  return json;
+}
 
 async function saveCheckpoint(params: CommandParams["save_checkpoint"]): Promise<Json> {
   // Figma's docs: changes made right before saving may be missing from the

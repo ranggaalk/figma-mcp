@@ -5,10 +5,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { connectPlugin, imageOf, jsonOf, loadFonts, sleep, startServer, textOf } from "./helpers.mjs";
+import { connectPlugin, imageOf, jsonOf, loadFonts, sleep, startServer, testPort, textOf } from "./helpers.mjs";
 import { createMockFigma, PNG_1X1 } from "./mock-figma.mjs";
 
-const PORT = 3902;
+const PORT = testPort(3902);
 let server;
 let plugin;
 let figma;
@@ -71,9 +71,17 @@ after(async () => {
 test("all tools are registered", async () => {
   const { tools } = await server.client.listTools();
   const names = tools.map((t) => t.name);
-  for (const name of ["get_status", "get_document_info", "get_selection", "get_node", "get_styles", "export_node", "execute_code"]) {
-    assert.ok(names.includes(name), `${name} missing from ${names}`);
-  }
+  assert.deepEqual(
+    names.sort(),
+    [
+      "audit_design_system", "build_design", "check_design", "create_component_set", "define_tokens", "edit_layers", "execute_code",
+      "export_assets", "export_node", "export_tokens", "fill_from_data", "find_icons", "find_nodes", "find_usages", "fix_design",
+      "get_changes", "get_code_context", "get_components", "get_document_info", "get_node", "get_selection", "get_skill", "get_status",
+      "get_styles", "link_prototype", "list_fonts", "place_image", "prepare_handoff", "preview_design", "replace_usages",
+      "save_checkpoint", "save_library_catalog", "select_file", "show_in_figma", "sync_copy", "update_nodes",
+    ],
+  );
+  for (const tool of tools) assert.ok(tool.description && tool.annotations, `${tool.name} needs a description and annotations`);
 });
 
 test("get_status reports file, page, window and versions", async () => {

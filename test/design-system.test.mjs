@@ -5,10 +5,10 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { connectPlugin, jsonOf, loadFonts, makePng, ROOT, startServer, textOf } from "./helpers.mjs";
+import { connectPlugin, jsonOf, loadFonts, makePng, ROOT, startServer, testPort, textOf } from "./helpers.mjs";
 import { createMockFigma } from "./mock-figma.mjs";
 
-const PORT = 3905;
+const PORT = testPort(3905);
 const DATA_DIR = mkdtempSync(join(tmpdir(), "figma-bridge-data-"));
 const FILES = mkdtempSync(join(tmpdir(), "figma-bridge-files-"));
 const LIB_COMPONENT_KEY = "a".repeat(40);
@@ -304,9 +304,9 @@ test("place_image adds image files and returns a reusable hash", async () => {
 });
 
 test("Windows paths are read through /mnt", async () => {
-  const { normalizeImagePath } = await import(ROOT + "dist/images.js");
-  assert.equal(normalizeImagePath("C:\\Users\\me\\logo.png"), "/mnt/c/Users/me/logo.png");
-  assert.equal(normalizeImagePath("D:/art/x.jpg"), "/mnt/d/art/x.jpg");
+  const { normalizePath } = await import(ROOT + "dist/files.js");
+  assert.equal(normalizePath("C:\\Users\\me\\logo.png"), "/mnt/c/Users/me/logo.png");
+  assert.equal(normalizePath("D:/art/x.jpg"), "/mnt/d/art/x.jpg");
 });
 
 test("save_library_catalog makes this file's components and styles findable elsewhere", async () => {

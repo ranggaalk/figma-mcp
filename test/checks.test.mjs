@@ -2,10 +2,10 @@
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
-import { connectPlugin, jsonOf, loadFonts, startServer, textOf } from "./helpers.mjs";
+import { connectPlugin, jsonOf, loadFonts, startServer, testPort, textOf } from "./helpers.mjs";
 import { createMockFigma } from "./mock-figma.mjs";
 
-const PORT = 3906;
+const PORT = testPort(3906);
 let server;
 let plugin;
 let figma;

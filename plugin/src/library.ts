@@ -30,11 +30,12 @@ const didYouMean = (ref: string, names: string[]) => {
 
 // ------------------------------------------------------------- variables
 
-export async function findVariable(ref: string, type: VariableResolvedDataType): Promise<Variable> {
-  const wanted = type === "COLOR" ? "color" : "number";
+/** Without a type, any variable with that name will do. */
+export async function findVariable(ref: string, type?: VariableResolvedDataType): Promise<Variable> {
+  const wanted = type === undefined ? "" : type === "COLOR" ? "color " : "number ";
   const checkType = (variable: Variable) => {
-    if (variable.resolvedType !== type) {
-      throw new Error(`variable "${variable.name}" is a ${variable.resolvedType} variable, but this property needs a ${wanted} (${type}) variable`);
+    if (type !== undefined && variable.resolvedType !== type) {
+      throw new Error(`variable "${variable.name}" is a ${variable.resolvedType} variable, but this property needs a ${wanted}(${type}) variable`);
     }
     return variable;
   };
@@ -58,18 +59,18 @@ export async function findVariable(ref: string, type: VariableResolvedDataType):
 
   let matches = locals.filter((v) => v.name === ref || fullName(v) === ref);
   if (matches.length === 0) matches = locals.filter((v) => v.name.toLowerCase() === ref.toLowerCase() || fullName(v).toLowerCase() === ref.toLowerCase());
-  if (matches.length > 1) matches = matches.filter((v) => v.resolvedType === type);
+  if (matches.length > 1 && type !== undefined) matches = matches.filter((v) => v.resolvedType === type);
   if (matches.length === 1) return checkType(matches[0]);
   if (matches.length > 1) {
-    throw new Error(`"${ref}" matches several ${wanted} variables: ${matches.map(fullName).join(", ")}. Use "Collection/name" or the variable id`);
+    throw new Error(`"${ref}" matches several ${wanted}variables: ${matches.map(fullName).join(", ")}. Use "Collection/name" or the variable id`);
   }
 
   // Not local: look in the libraries enabled for this file.
   const library = await findLibraryVariable(ref);
   if (library) return checkType(await figma.variables.importVariableByKeyAsync(library.key));
 
-  const names = locals.filter((v) => v.resolvedType === type).map((v) => v.name);
-  throw new Error(`no ${wanted} variable named "${ref}" in this file or its enabled libraries.${didYouMean(ref, names)}`);
+  const names = locals.filter((v) => type === undefined || v.resolvedType === type).map((v) => v.name);
+  throw new Error(`no ${wanted}variable named "${ref}" in this file or its enabled libraries.${didYouMean(ref, names)}`);
 }
 
 async function findLibraryVariable(ref: string): Promise<LibraryVariable | undefined> {

@@ -1,85 +1,38 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { FigmaBridge } from "./bridge.js";
 import { catalogStyles, saveCatalog, searchCatalogComponents } from "./catalog.js";
 import { compileSnippet } from "./compile.js";
-import { oneOf, readJsonFile, readTextFile } from "./files.js";
+import { oneOf, readInputFile, readJsonFile } from "./files.js";
 import { readImageFile } from "./images.js";
 import { loadSkills, type Skill } from "./skills.js";
-import {
-  BUILD_TIMEOUT_MS,
-  DEFAULT_PORT,
-  PLUGIN_TIMEOUT_MARGIN_MS,
-  PLUGIN_VERSION,
-  type ExportResult,
-  type ScreenshotResult,
-} from "./protocol.js";
+import { BUILD_TIMEOUT_MS, DEFAULT_PORT, PLUGIN_TIMEOUT_MARGIN_MS, PLUGIN_VERSION, type ExportResult } from "./protocol.js";
+import { resolveSpecIcons } from "./icons.js";
 import { nodeSpecSchema, updatePropsSchema } from "./spec-schema.js";
+import {
+  EXPORT_TIMEOUT_MS,
+  guardWith,
+  normalizeNodeId,
+  optionalId,
+  READ_TIMEOUT_MS,
+  resultWithScreenshot,
+  SCAN_TIMEOUT_MS,
+  screenshotSchema,
+  textResult,
+  type ToolContext,
+} from "./tool-context.js";
+import { registerEditingTools } from "./tools/editing.js";
+import { registerHandoffTools } from "./tools/handoff.js";
+import { registerSessionTools } from "./tools/session.js";
+import { registerSystemTools } from "./tools/system.js";
 
 const PORT = Number(process.env.FIGMA_BRIDGE_PORT ?? DEFAULT_PORT);
 const HOST = process.env.FIGMA_BRIDGE_HOST ?? "127.0.0.1";
 
-const READ_TIMEOUT_MS = 30_000;
-const EXPORT_TIMEOUT_MS = 60_000;
-/** Tool results larger than this are cut off so one call cannot flood the agent's context. */
-const MAX_TEXT_CHARS = 80_000;
-
-type Content =
-  | { type: "text"; text: string }
-  | { type: "image"; data: string; mimeType: string };
-type ToolResult = { content: Content[]; isError?: boolean };
-
 const bridge = new FigmaBridge(PORT, HOST);
-
-function toText(value: unknown): string {
-  let text = typeof value === "string" ? value : JSON.stringify(value);
-  if (text.length > MAX_TEXT_CHARS) {
-    text =
-      text.slice(0, MAX_TEXT_CHARS) +
-      `\n…[truncated: the full result was ${text.length} characters. Ask for a smaller depth or a more specific node.]`;
-  }
-  return text;
-}
-
-function textResult(value: unknown): ToolResult {
-  return { content: [{ type: "text", text: toText(value) }] };
-}
-
-/** Like textResult, but a `screenshot` field becomes an image block. */
-function resultWithScreenshot(value: unknown): ToolResult {
-  const { screenshot, ...rest } = value as { screenshot?: ScreenshotResult } & Record<string, unknown>;
-  if (!screenshot) return textResult(rest);
-  if ("skipped" in screenshot) return textResult({ ...rest, screenshot: { skipped: screenshot.skipped } });
-  const { base64, mimeType, ...info } = screenshot;
-  return {
-    content: [
-      { type: "text", text: toText({ ...rest, screenshot: info }) },
-      { type: "image", data: base64, mimeType },
-    ],
-  };
-}
-
-const screenshotSchema = z
-  .boolean()
-  .default(false)
-  .describe(
-    "Also return a PNG of the result (the top-level frame containing it), saving a separate export_node call. Skipped with a note while the Figma window is hidden.",
-  );
-
-async function guarded(run: () => Promise<ToolResult>): Promise<ToolResult> {
-  let result: ToolResult;
-  try {
-    result = await run();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    result = { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
-  }
-  const warning = bridge.versionWarning();
-  if (warning) result.content.push({ type: "text", text: warning });
-  return result;
-}
+const guarded = guardWith(bridge);
 
 /** Reads a build_design spec from a .json file and checks its shape like an inline spec. */
 async function readSpecFile(specPath: string): Promise<z.infer<typeof nodeSpecSchema>> {
@@ -95,21 +48,17 @@ async function readSpecFile(specPath: string): Promise<z.infer<typeof nodeSpecSc
   return parsed.data;
 }
 
-/** Accepts ids as they appear in Figma URLs (`12-34`) as well as API form (`12:34`). */
-function normalizeNodeId(id: string): string {
-  const trimmed = id.trim();
-  return /^\d+-\d+$/.test(trimmed) ? trimmed.replace("-", ":") : trimmed;
-}
-
 const server = new McpServer(
   { name: "figma-bridge", version: PLUGIN_VERSION },
   {
     instructions: [
       "Reads and edits the Figma file the user currently has open, through a local plugin (no Figma REST API).",
       "Typical loop: get_status to confirm the connection → get_document_info / get_selection / get_node / get_styles to understand the file → build_design to create screens and components, update_nodes to change existing nodes → look at the screenshot (screenshot: true) and fix what is off.",
-      "Use execute_code only for what build_design and update_nodes cannot express (loops over many nodes, component variants, reading data); inside it, the `h` helpers give the same builder.",
-      "build_design and update_nodes report layout and contrast problems they find in a `check` field; fix them before moving on. Run check_design on a finished screen (or on an existing design you are asked to tidy) for the full report, and find_nodes to locate layers in large files.",
-      "Reuse the file's design system instead of hard-coding values: get_styles lists styles and variables, get_components lists components. In specs, bind colors and spacing with { \"variable\": \"name\" } or { \"style\": \"name\" }, text with textStyle, and place components with type \"instance\".",
+      "Prefer a dedicated tool over execute_code: edit_layers (delete, move, copy, reorder), create_component_set, define_tokens, fill_from_data (repeat a card or row with data), sync_copy (review or translate all text), link_prototype. execute_code is for what no tool covers; inside it, the `h` helpers give the build_design builder.",
+      "Changing tools report the layout and contrast problems they find in a `check` field; fix them before moving on. On a finished screen run check_design for the full report, fix_design for the findings with one certain answer, and preview_design to see it at other widths, in other modes and with longer text.",
+      "Reuse the file's design system instead of hard-coding values: get_styles lists styles and variables, get_components lists components. In specs, bind colors and spacing with { \"variable\": \"name\" } or { \"style\": \"name\" }, text with textStyle, and place components with type \"instance\". Before renaming, replacing or deleting a token or component, look at find_usages.",
+      "From design to code: get_code_context for structure, CSS and token names, export_tokens and export_assets to write files into the project.",
+      "The user edits the file too: get_changes tells what changed since you last looked. With several files open, select_file chooses which one gets the commands.",
       "Before changing a design that already existed (not one you just created), call save_checkpoint so the user can restore it from Figma's version history.",
       "Every call that changes the document is one undo step for the user, and is rolled back automatically if it fails.",
       "Large inputs can stay on disk: build_design takes specPath (a .json spec file) instead of spec, and execute_code takes codePath (a .js/.ts file) instead of code, plus dataPath (a .json file that the code reads as `data`). Write the file with your own tools, then pass its path.",
@@ -214,9 +163,9 @@ server.registerTool(
     description: [
       "Inspect a frame (and everything in it) for common problems, each with the node id, its layer path and a suggested fix:",
       "- error: text that does not fit its fixed box, fonts that are not installed",
-      "- warning: content cut off by a clipping frame or sticking out of its auto-layout parent, layers lying completely outside their frame, auto-layout frames left at Figma's 100 px default size, text contrast below WCAG AA, colors equal to a design token but not linked to it, copies that still show the colors of another variable mode (Light/Dark)",
-      "- info: colors outside the file's palette, text without a text style, default layer names (\"Frame 12\")",
-      "Contents of component instances are checked in their main component.",
+      "- warning: content cut off by a clipping frame or sticking out of its auto-layout parent, layers lying completely outside their frame, auto-layout frames left at Figma's 100 px default size, text contrast below WCAG AA, borders and icons of controls below 3:1, touch targets under 24 px, colors equal to a design token but not linked to it, copies that still show the colors of another variable mode (Light/Dark)",
+      "- info: colors outside the file's palette, text without a text style, default layer names (\"Frame 12\"), touch targets under 44 px on phone screens",
+      "Contents of component instances are checked in their main component. fix_design repairs the findings that have one certain answer.",
     ].join("\n"),
     inputSchema: {
       nodeId: z.string().optional().describe("Frame to check. Default: the first selected node."),
@@ -230,8 +179,8 @@ server.registerTool(
       textResult(
         await bridge.request(
           "check_design",
-          { nodeId: nodeId ? normalizeNodeId(nodeId) : undefined, minSeverity, maxIssues },
-          120_000,
+          { nodeId: optionalId(nodeId), minSeverity, maxIssues },
+          SCAN_TIMEOUT_MS,
         ),
       ),
     ),
@@ -252,17 +201,18 @@ server.registerTool(
         .describe('Node types such as ["FRAME", "TEXT", "INSTANCE", "COMPONENT"].'),
       withinNodeId: z.string().optional().describe("Only search inside this node."),
       allPages: z.boolean().default(false).describe("Search every page instead of the current one."),
+      fullText: z.boolean().default(false).describe("Return whole texts instead of their first 80 characters."),
       limit: z.number().int().min(1).max(500).default(50),
     },
     annotations: { readOnlyHint: true },
   },
-  ({ query, text, types, withinNodeId, allPages, limit }) =>
+  ({ query, text, types, withinNodeId, allPages, fullText, limit }) =>
     guarded(async () =>
       textResult(
         await bridge.request(
           "find_nodes",
-          { query, text, types, withinNodeId: withinNodeId ? normalizeNodeId(withinNodeId) : undefined, allPages, limit },
-          120_000,
+          { query, text, types, withinNodeId: optionalId(withinNodeId), allPages, fullText, limit },
+          SCAN_TIMEOUT_MS,
         ),
       ),
     ),
@@ -286,7 +236,7 @@ server.registerTool(
   },
   ({ query, limit, includeUsed }) =>
     guarded(async () => {
-      const result = (await bridge.request("get_components", { query, limit, includeUsed }, 120_000)) as Record<string, unknown>;
+      const result = (await bridge.request("get_components", { query, limit, includeUsed }, SCAN_TIMEOUT_MS)) as Record<string, unknown>;
       const catalogs = await searchCatalogComponents(query, limit);
       if (catalogs.length > 0) result.libraryCatalogs = catalogs;
       else result.libraryCatalogsHint = "No saved library catalogs match. To use a team library's components here, open the library file, run the plugin there and call save_library_catalog once.";
@@ -304,7 +254,7 @@ server.registerTool(
   },
   () =>
     guarded(async () => {
-      const snapshot = (await bridge.request("library_snapshot", {}, 120_000)) as {
+      const snapshot = (await bridge.request("library_snapshot", {}, SCAN_TIMEOUT_MS)) as {
         fileName: string;
         components: Array<Record<string, unknown>>;
         styles: Array<Record<string, unknown>>;
@@ -350,8 +300,8 @@ server.registerTool(
           {
             base64: image.base64,
             name: name ?? image.name,
-            nodeId: nodeId ? normalizeNodeId(nodeId) : undefined,
-            parentId: parentId ? normalizeNodeId(parentId) : undefined,
+            nodeId: optionalId(nodeId),
+            parentId: optionalId(parentId),
             width,
             scaleMode: scaleMode.toUpperCase() as "FILL" | "FIT" | "CROP" | "TILE",
             screenshot,
@@ -383,7 +333,7 @@ server.registerTool(
   },
   ({ nodeId, scale, maxSize }) =>
     guarded(async () => {
-      const params = { nodeId: nodeId ? normalizeNodeId(nodeId) : undefined, scale, maxSize };
+      const params = { nodeId: optionalId(nodeId), scale, maxSize };
       const { base64, mimeType, ...info } = (await bridge.request(
         "export_node",
         params,
@@ -429,7 +379,7 @@ server.registerTool(
       "- `figma.setCurrentPageAsync` does not finish while the Figma window is hidden (get_status: figmaWindowVisible). Work on another page through `page.loadAsync()` and `page.appendChild()` instead of switching to it.",
       "- Do not call `figma.closePlugin()` (it disconnects this bridge) or `figma.commitUndo()` / `figma.triggerUndo()` (the bridge manages undo). Code that does is rejected.",
       "",
-      "Each call is one undo step in Figma. If the code throws or times out, every change it made is rolled back automatically, so the file is unchanged and you can fix the code and run it again. Prefer several small calls over one very large script.",
+      "Each call is one undo step in Figma (more when it sets devStatus or adds component properties: Figma ends the step there). If the code throws or times out, anything in it that is still waiting is stopped and every change it made is rolled back automatically, so the file is unchanged and you can fix the code and run it again. Prefer several small calls over one very large script.",
       "",
       "Files instead of long arguments: `codePath` runs the code in a .js, .mjs or .ts file (give it instead of `code`), and `dataPath` reads a .json file and puts its parsed content in scope as `data`, so a large spec or data set never has to be typed into the call, e.g. `for (const spec of data.screens) await h.build(spec);`.",
     ].join("\n"),
@@ -459,7 +409,7 @@ server.registerTool(
   ({ code, codePath, dataPath, timeoutMs, screenshot }) =>
     guarded(async () => {
       oneOf(code, codePath, "code", "codePath");
-      const source = code ?? (await readTextFile(codePath as string, "codePath", [".js", ".mjs", ".ts"])).text;
+      const source = code ?? (await readInputFile(codePath as string, "codePath", [".js", ".mjs", ".ts"])).text;
       const dataJson = dataPath === undefined ? undefined : (await readJsonFile(dataPath, "dataPath")).text;
       if (!bridge.connected) throw new Error(bridge.notConnectedMessage());
       const compiled = await compileSnippet(source, dataJson);
@@ -476,8 +426,8 @@ server.registerTool(
     description: [
       "Create a frame (screen, card, component…) and everything inside it from one JSON spec, in a single undo step. The whole spec is checked before anything is created; errors name the exact path, e.g. spec.children[2].fill.",
       "",
-      "Node types: frame (auto layout by default), component, text, rect, ellipse, line (divider) and svg (icons).",
-      "Frames are vertical auto layout unless layout says otherwise, and hug their content; use width/height \"fill\" to stretch inside an auto-layout parent. Fonts are loaded for you (default Inter, size 16).",
+      "Node types: frame (auto layout by default), component, instance, text, rect, ellipse, line (divider) and svg (icons, by Lucide name or as markup).",
+      "Frames are vertical auto layout unless layout says otherwise, and hug their content; use width/height \"fill\" to stretch inside an auto-layout parent. For cards in rows and columns use layout \"grid\" with columns. Fonts are loaded for you (default Inter, size 16).",
       "Without parentId the result is placed in empty space on the current page, selected and scrolled into view. With parentId it is added inside that frame (at index, or last).",
       "",
       "Example:",
@@ -511,7 +461,7 @@ server.registerTool(
       return resultWithScreenshot(
         await bridge.request(
           "build_design",
-          { spec: root, parentId: parentId ? normalizeNodeId(parentId) : undefined, index, screenshot },
+          { spec: resolveSpecIcons(root), parentId: optionalId(parentId), index, screenshot },
           BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS,
         ),
       );
@@ -570,6 +520,12 @@ server.registerTool(
       textResult(await bridge.request("save_checkpoint", { title, description }, 60_000 + PLUGIN_TIMEOUT_MARGIN_MS)),
     ),
 );
+
+const context: ToolContext = { server, bridge, guarded };
+registerSystemTools(context);
+registerEditingTools(context);
+registerHandoffTools(context);
+registerSessionTools(context);
 
 // ------------------------------------------------------------------ skills
 
@@ -664,7 +620,7 @@ if (skills.length > 0) {
         [
           `Review ${target(nodeId)} in the open Figma file. This is read-only: do not change anything.`,
           focus ? `Focus on: ${focus}.` : "Cover accessibility, interface copy (get_skill ux-writing) and consistency with the file's design system (unlinked tokens, hard-coded values, components that should have been used).",
-          "Use check_design first, then find_nodes, get_node and get_components for what it does not cover, and export_node to look at it if the Figma window is visible.",
+          "Use check_design and preview_design first, then find_nodes, get_node and get_components for what it does not cover, and export_node to look at it if the Figma window is visible.",
           "Report findings in a table ordered by severity, with node ids, layer paths and concrete fixes. Then ask which ones to fix.",
           "",
           "---",
@@ -714,7 +670,7 @@ if (skills.length > 0) {
         [
           `Review the interface text in ${target(nodeId)}.`,
           language ? `Language and tone: ${language}.` : "Keep the language the design already uses.",
-          "List every text with find_nodes, then propose changes as a table (where, current, proposed, why), following the skill below. Do not change anything until the user approves; then apply with update_nodes and check the result.",
+          "List every text with find_nodes (fullText: true), then propose changes as a table (where, current, proposed, why), following the skill below. Do not change anything until the user approves; then apply with update_nodes and check the result.",
           "",
           "---",
           "",
