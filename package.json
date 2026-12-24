@@ -2,6 +2,7 @@
   "name": "figma-mcp-bridge",
   "version": "0.5.0",
   "description": "MCP server that lets AI agents design in Figma through a local plugin bridge (no Figma REST API, no access token).",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "bin": {

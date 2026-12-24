@@ -9,6 +9,7 @@
   <img src="https://img.shields.io/badge/MCP-server-15181E" alt="Server MCP">
   <img src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Bun-15181E?logo=bun&logoColor=white" alt="Bun">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16794A" alt="Lisensi: MIT"></a>
 </p>
 
 <p align="center">
@@ -166,8 +167,8 @@ bun run test:node   # tes yang sama di Node
 
 Tes menjalankan MCP client sungguhan terhadap server dan kode plugin yang asli, dengan API Figma tiruan yang meniru aturan yang sering menimbulkan error. Peta berkas sumbernya ada di [referensi](docs/reference.id.md#pengembangan).
 
-## Kredit
+## Lisensi dan kredit
 
-Ikon berasal dari [Lucide](https://lucide.dev). Sumber di balik skill tercantum di [skills/NOTICE.md](skills/NOTICE.md).
+[MIT](LICENSE). Ikon berasal dari [Lucide](https://lucide.dev) (ISC). Sumber di balik skill tercantum di [skills/NOTICE.md](skills/NOTICE.md).
 
 Proyek ini tidak berafiliasi dengan atau didukung oleh Figma, Inc. Figma adalah merek dagang Figma, Inc.

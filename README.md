@@ -9,6 +9,7 @@
   <img src="https://img.shields.io/badge/MCP-server-15181E" alt="MCP server">
   <img src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Bun-15181E?logo=bun&logoColor=white" alt="Bun">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-16794A" alt="License: MIT"></a>
 </p>
 
 <p align="center">
@@ -166,8 +167,8 @@ bun run test:node   # the same tests on Node
 
 The tests run a real MCP client against the real server and plugin code, with a mocked Figma API that copies the rules that usually cause errors. The [reference](docs/reference.md#development) maps the source files.
 
-## Credits
+## License and credits
 
-Icons come from [Lucide](https://lucide.dev). The sources behind the skills are listed in [skills/NOTICE.md](skills/NOTICE.md).
+[MIT](LICENSE). Icons come from [Lucide](https://lucide.dev) (ISC). The sources behind the skills are listed in [skills/NOTICE.md](skills/NOTICE.md).
 
 This project is not affiliated with or endorsed by Figma, Inc. Figma is a trademark of Figma, Inc.
