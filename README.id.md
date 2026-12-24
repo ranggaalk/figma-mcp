@@ -1,0 +1,173 @@
+<h1 align="center">Figma MCP Bridge</h1>
+
+<p align="center">
+  <strong>Agent AI Anda mendesain layer asli yang bisa diedit, langsung di file Figma yang sedang terbuka.</strong><br>
+  Server MCP dan plugin Figma kecil yang berbicara lewat localhost. Tanpa REST API, tanpa access token.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/MCP-server-15181E" alt="Server MCP">
+  <img src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white" alt="TypeScript">
+  <img src="https://img.shields.io/badge/Bun-15181E?logo=bun&logoColor=white" alt="Bun">
+</p>
+
+<p align="center">
+  <a href="#mulai-cepat">Mulai cepat</a> ·
+  <a href="#tools">Tools</a> ·
+  <a href="docs/reference.id.md">Referensi</a> ·
+  <a href="#kalau-ada-masalah">Kalau ada masalah</a> ·
+  <a href="README.md">English</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/hero.png" alt="Ilustrasi: agent diminta membuat kartu pesanan, memanggil get_styles, build_design, check_design, dan preview_design, lalu kartunya berdiri di kanvas Figma sebagai layer bernama" width="100%">
+</p>
+
+## Kenapa memakainya
+
+- **Bekerja di file Anda.** Agent membuat frame auto layout, teks, komponen, dan variable yang bisa Anda edit seperti buatan sendiri.
+- **Memakai design system Anda.** Warna, jarak, text style, dan komponen dihubungkan lewat nama, dan token baru bisa punya nilai Light dan Dark.
+- **Memeriksa hasilnya sendiri.** `check_design` menemukan teks terpotong, kontras rendah, target sentuh kecil, dan warna di luar token. `preview_design` mencoba lebar lain, mode Dark, dan teks lebih panjang di salinan sementara.
+- **Aman dicoba.** Hampir setiap panggilan adalah satu langkah undo, dan panggilan yang gagal dibatalkan seluruhnya.
+- **Berujung ke kode.** Token menjadi CSS, tema Tailwind v4, atau JSON; layer menjadi file SVG, PNG, JPG, atau PDF di project Anda.
+- **Membawa pengetahuan desain.** Empat skill bawaan mencakup arah desain, design system, aksesibilitas, dan teks antarmuka.
+
+## Mulai cepat
+
+Anda butuh [Bun](https://bun.sh), aplikasi Figma desktop, dan agent AI yang bisa menjalankan server MCP lokal, misalnya Claude Code atau Codex.
+
+**1. Pasang server**
+
+```bash
+git clone https://github.com/ranggaalk/figma-mcp.git
+cd figma-mcp
+bun run setup
+```
+
+Perintah ini mem-build proyek dan memasang perintah global `figma-mcp-bridge`.
+
+**2. Tambahkan plugin ke Figma**
+
+Di Figma desktop, buka file desain, pilih **Plugins → Development → Import plugin from manifest…**, lalu pilih `plugin/manifest.json` dari folder ini.
+
+**3. Sambungkan agent**
+
+Di Claude Code:
+
+```bash
+claude mcp add figma-bridge -s user -- figma-mcp-bridge
+```
+
+Untuk agent lain, daftarkan perintah `figma-mcp-bridge` tanpa argumen:
+
+```json
+{
+  "mcpServers": {
+    "figma-bridge": { "command": "figma-mcp-bridge" }
+  }
+}
+```
+
+**4. Mulai mendesain**
+
+Jalankan agent, lalu di Figma pilih **Plugins → Development → Figma MCP Bridge**. Biarkan jendela plugin terbuka. Setelah statusnya **Connected to MCP server**, silakan minta sesuatu.
+
+Untuk Windows dan WSL, atau kalau perintahnya tidak ditemukan, lihat [rincian setup](docs/reference.id.md#rincian-setup).
+
+## Contoh permintaan
+
+> Buat layar login mobile memakai komponen dan warna file ini, lalu periksa hasilnya.
+
+> Siapkan token warna, spacing, dan radius dengan mode Light dan Dark, lalu buat Button dengan variant ukuran dan state.
+
+> Tinjau aksesibilitas layar ini dan sebutkan apa yang perlu diperbaiki. Jangan ubah apa pun dulu.
+
+> Isi kartu produk ini dengan baris dari `products.csv`.
+
+> Ekspor token sebagai tema Tailwind dan berikan struktur layar ini supaya bisa saya buat di kode.
+
+## Cara kerja
+
+```mermaid
+flowchart LR
+    A["Agent AI"] <-->|"MCP lewat stdio"| B["figma-mcp-bridge"]
+    B <-->|"WebSocket<br/>localhost:3055"| C["Plugin Figma"]
+    C <-->|"Plugin API"| D["File yang terbuka"]
+```
+
+Server hanya mendengarkan di `127.0.0.1`, dan manifest plugin tidak mengizinkan alamat selain `localhost:3055`. Isi file yang dibaca agent dikirim ke penyedia AI yang Anda pakai, sama seperti tool lain.
+
+Satu spec JSON menggambarkan satu pohon layer. Bridge memeriksa seluruhnya sebelum membuat apa pun, memuat font, dan menerapkan aturan ukuran Figma dengan urutan yang benar:
+
+```json
+{
+  "type": "frame", "name": "Kartu pesanan",
+  "width": 360, "padding": 24, "gap": 16, "radius": 20, "fill": "#FFFFFF",
+  "children": [
+    { "type": "text", "text": "Pesanan 2048", "size": 20, "weight": 600 },
+    { "type": "text", "text": "Dua bungkus Gayo Natural, giling untuk filter.",
+      "width": "fill", "color": "#4B5563", "lineHeight": 1.5 },
+    { "type": "line", "fill": "#E5E7EB" },
+    { "type": "instance", "component": "Button",
+      "variant": { "Size": "Large" }, "props": { "Label": "Lacak pengiriman" } }
+  ]
+}
+```
+
+Anda tidak perlu menulisnya sendiri; agent yang melakukannya. Di file yang punya design system, `"fill"` bisa berisi `{ "variable": "color/surface" }`, bukan warna mentah. Selengkapnya ada di [referensi](docs/reference.id.md#builder-build_design--update_nodes).
+
+## Tools
+
+36 tool dalam tujuh kelompok. Fungsi masing-masing dijelaskan di [referensi](docs/reference.id.md#tools).
+
+| Kelompok | Tool |
+| --- | --- |
+| **Membaca** | `get_status` `get_document_info` `get_selection` `get_node` `find_nodes` `get_changes` |
+| **Design system** | `get_styles` `define_tokens` `get_components` `create_component_set` `find_usages` `replace_usages` `audit_design_system` `list_fonts` `find_icons` `save_library_catalog` |
+| **Mendesain** | `build_design` `update_nodes` `edit_layers` `fill_from_data` `sync_copy` `place_image` `link_prototype` `execute_code` |
+| **Memeriksa** | `check_design` `fix_design` `preview_design` `export_node` |
+| **Ke kode** | `get_code_context` `export_tokens` `export_assets` `prepare_handoff` |
+| **Bekerja bersama** | `show_in_figma` `select_file` `save_checkpoint` |
+| **Pengetahuan** | `get_skill` |
+
+Ada juga empat prompt siap pakai: `design_screen`, `audit_design`, `setup_design_system`, dan `review_copy`. Di Claude Code, prompt muncul sebagai `/mcp__figma-bridge__design_screen` dan seterusnya.
+
+## Keamanan
+
+- **Undo bekerja seperti biasa.** Satu panggilan adalah satu langkah di riwayat Figma. Pengecualiannya properti komponen dan status Dev Mode, karena Figma menutup satu langkah untuk setiap perubahannya.
+- **Kegagalan tidak meninggalkan sisa.** Panggilan yang gagal atau melewati batas waktu dibatalkan, dan kodenya tidak bisa lagi menyentuh file. Editan Anda sebelumnya tetap ada.
+- **Desain yang sudah ada terlindungi.** Agent diminta menyimpan versi bernama sebelum mengubah desain yang bukan buatannya, dan komponen yang masih punya instance tidak terhapus tanpa sengaja.
+- **File Anda tidak ditimpa.** Ekspor yang akan mengganti file dengan isi berbeda ditolak, kecuali Anda memintanya.
+
+Kasus khususnya ada di [referensi](docs/reference.id.md#keamanan).
+
+## Batasan
+
+- Figma desktop harus terbuka dan plugin harus berjalan. Tidak ada mode headless.
+- Agent hanya bekerja di file yang terbuka. Komentar, version history, dan daftar project hanya ada di REST API Figma.
+- Satu sesi agent pada satu waktu, karena bridge memakai satu port.
+- Screenshot butuh jendela Figma yang terlihat. Tool lain tetap jalan di latar belakang, kecuali pindah halaman.
+
+## Kalau ada masalah
+
+| Yang terlihat | Yang dilakukan |
+| --- | --- |
+| Plugin terus **Waiting for MCP server…** | Jalankan agent. Di WSL, Windows mungkin tidak bisa menjangkau `localhost:3055`: lihat [masalah umum](docs/reference.id.md#masalah-umum) |
+| **Port 3055 is already in use** | Ada sesi agent lain yang menjalankan server ini. Tutup salah satunya |
+| **The plugin is version X but this MCP server is Y** | [Perbarui keduanya](docs/reference.id.md#setelah-update) |
+| Screenshot gagal karena jendela tersembunyi | Taruh Figma di samping terminal; Figma tidak me-render saat diminimize atau tertutup penuh |
+
+## Pengembangan
+
+```bash
+bun run test        # build, lalu tes end-to-end di Bun
+bun run test:node   # tes yang sama di Node
+```
+
+Tes menjalankan MCP client sungguhan terhadap server dan kode plugin yang asli, dengan API Figma tiruan yang meniru aturan yang sering menimbulkan error. Peta berkas sumbernya ada di [referensi](docs/reference.id.md#pengembangan).
+
+## Kredit
+
+Ikon berasal dari [Lucide](https://lucide.dev). Sumber di balik skill tercantum di [skills/NOTICE.md](skills/NOTICE.md).
+
+Proyek ini tidak berafiliasi dengan atau didukung oleh Figma, Inc. Figma adalah merek dagang Figma, Inc.

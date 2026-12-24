@@ -1,290 +1,173 @@
-# Figma MCP Bridge
+<h1 align="center">Figma MCP Bridge</h1>
 
-MCP server supaya agent AI bisa membaca dan mendesain langsung di Figma, tanpa MCP resmi Figma, tanpa REST API, dan tanpa access token.
+<p align="center">
+  <strong>Your AI agent designs real, editable layers in the Figma file you have open.</strong><br>
+  An MCP server and a small Figma plugin that talk over localhost. No REST API, no access token.
+</p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/MCP-server-15181E" alt="MCP server">
+  <img src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white" alt="TypeScript">
+  <img src="https://img.shields.io/badge/Bun-15181E?logo=bun&logoColor=white" alt="Bun">
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#tools">Tools</a> ·
+  <a href="docs/reference.md">Reference</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="README.id.md">Bahasa Indonesia</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/hero.png" alt="Illustration: an agent is asked for an order card, calls get_styles, build_design, check_design and preview_design, and the finished card stands on the Figma canvas as named layers" width="100%">
+</p>
+
+## Why use it
+
+- **It works in your file.** The agent builds auto-layout frames, text, components and variables that you can edit like your own.
+- **It uses your design system.** Colors, spacing, text styles and components are bound by name, and new tokens can have Light and Dark values.
+- **It checks its own work.** `check_design` finds clipped text, low contrast, small touch targets and colors that bypass your tokens. `preview_design` tries other widths, Dark mode and longer text on a temporary copy.
+- **It is safe to try.** Nearly every call is one undo step, and a call that fails is rolled back completely.
+- **It ends in code.** Tokens become CSS, a Tailwind v4 theme or JSON, and layers become SVG, PNG, JPG or PDF files in your project.
+- **It brings design knowledge.** Four built-in skills cover design direction, design systems, accessibility and UX writing.
+
+## Quick start
+
+You need [Bun](https://bun.sh), the Figma desktop app, and an AI agent that runs local MCP servers, such as Claude Code or Codex.
+
+**1. Install the server**
+
+```bash
+git clone https://github.com/ranggaalk/figma-mcp.git
+cd figma-mcp
+bun run setup
 ```
-Agent ⇄ MCP (stdio) ⇄ dist/server.js ⇄ WebSocket localhost:3055 ⇄ plugin Figma ⇄ figma.* (Plugin API)
+
+This builds the project and installs a global command, `figma-mcp-bridge`.
+
+**2. Add the plugin to Figma**
+
+In Figma desktop, open a design file and choose **Plugins → Development → Import plugin from manifest…**, then pick `plugin/manifest.json` from this folder.
+
+**3. Connect your agent**
+
+In Claude Code:
+
+```bash
+claude mcp add figma-bridge -s user -- figma-mcp-bridge
 ```
 
-## Setup
+For other agents, register the command `figma-mcp-bridge` with no arguments:
 
-1. Pasang [Bun](https://bun.sh), lalu dari folder repo:
+```json
+{
+  "mcpServers": {
+    "figma-bridge": { "command": "figma-mcp-bridge" }
+  }
+}
+```
 
-   ```bash
-   bun run setup
-   ```
+**4. Start designing**
 
-   Perintah ini menjalankan `bun install`, `bun run build`, dan `bun link`. `bun link` memasang perintah global `figma-mcp-bridge` di `~/.bun/bin` (Windows: `%USERPROFILE%\.bun\bin`) yang menunjuk ke repo ini, jadi build berikutnya langsung terpakai tanpa link ulang.
+Start your agent, then run **Plugins → Development → Figma MCP Bridge** in Figma. Keep the plugin window open. When it says **Connected to MCP server**, ask for something.
 
-2. Pasang plugin di **Figma desktop**: buka file desain → `Plugins` → `Development` → `Import plugin from manifest…` → pilih `plugin/manifest.json`.
+On Windows or WSL, or if the command is not found, see [setup details](docs/reference.md#setup-details).
 
-   Dari Windows, folder repo di WSL terlihat sebagai `\\wsl.localhost\<distro>\<path repo>\plugin\`, misalnya `\\wsl.localhost\Ubuntu-24.04\home\nama\Projects\figma-mcp\plugin\`. Kalau Figma tidak mau membaca path itu, salin `manifest.json`, `code.js`, dan `ui.html` ke folder Windows lalu import dari sana.
+## Things to ask
 
-3. Daftarkan MCP server ke agent. Konfigurasinya cukup nama perintah `figma-mcp-bridge`, tanpa path, jadi sama di macOS, Linux, WSL, dan Windows. `.mcp.json` di repo ini sudah memakainya. Supaya tersedia di semua project:
+> Design a mobile login screen with the components and colors in this file, then check it.
 
-   ```bash
-   claude mcp add figma-bridge -s user -- figma-mcp-bridge
-   ```
+> Set up color, spacing and radius tokens with Light and Dark modes, then make a Button with size and state variants.
 
-   Syaratnya, `~/.bun/bin` ada di PATH (installer Bun menambahkannya ke profil shell). Kalau agent dibuka dari aplikasi desktop dan perintahnya tidak ketemu, pakai path lengkapnya, misalnya `/Users/nama/.bun/bin/figma-mcp-bridge`.
+> Review this screen for accessibility and tell me what to fix. Do not change anything yet.
 
-## Pemakaian
+> Fill this product card with the rows in `products.csv`.
 
-1. Jalankan agent (MCP server ikut menyala).
-2. Di Figma: `Plugins` → `Development` → `Figma MCP Bridge`. Jendela plugin harus tetap terbuka; statusnya berubah jadi **Connected to MCP server**.
-3. Minta agent mendesain, misalnya "buat layar login mobile di Figma memakai komponen dan warna file ini, lalu periksa hasilnya".
+> Export the tokens as a Tailwind theme and give me the structure of this screen so I can build it.
 
-### Setelah update
+## How it works
 
-Setelah menarik versi baru dan menjalankan `bun run build`:
+```mermaid
+flowchart LR
+    A["AI agent"] <-->|"MCP over stdio"| B["figma-mcp-bridge"]
+    B <-->|"WebSocket<br/>localhost:3055"| C["Figma plugin"]
+    C <-->|"Plugin API"| D["Your open file"]
+```
 
-1. Tutup jendela plugin di Figma, lalu jalankan lagi.
-2. Kalau Anda mengimpor plugin dari folder Windows, salin ulang `manifest.json`, `code.js`, dan `ui.html` lebih dulu.
-3. Restart sesi agent, atau sambungkan ulang MCP server (`/mcp` di Claude Code).
+The server listens only on `127.0.0.1`, and the plugin's manifest allows no address other than `localhost:3055`. What the agent reads from your file goes to the AI provider you use, as with any other tool.
 
-Kalau versi plugin dan server berbeda, setiap tool menampilkan peringatan.
+One JSON spec describes a whole tree. The bridge checks all of it before it creates anything, loads the fonts, and applies Figma's sizing rules in the right order:
+
+```json
+{
+  "type": "frame", "name": "Order card",
+  "width": 360, "padding": 24, "gap": 16, "radius": 20, "fill": "#FFFFFF",
+  "children": [
+    { "type": "text", "text": "Order 2048", "size": 20, "weight": 600 },
+    { "type": "text", "text": "Two bags of Gayo Natural, ground for filter.",
+      "width": "fill", "color": "#4B5563", "lineHeight": 1.5 },
+    { "type": "line", "fill": "#E5E7EB" },
+    { "type": "instance", "component": "Button",
+      "variant": { "Size": "Large" }, "props": { "Label": "Track delivery" } }
+  ]
+}
+```
+
+You never have to write one yourself; your agent does. In a file with a design system, `"fill"` can be `{ "variable": "color/surface" }` instead of a raw color. The [reference](docs/reference.md#the-builder) has the rest.
 
 ## Tools
 
-| Kelompok | Tool | Fungsi |
-| --- | --- | --- |
-| Membaca | `get_status` | Koneksi, file, halaman, selection, dan apakah jendela Figma terlihat |
-| | `get_document_info` | Daftar halaman dan node tingkat atas di halaman aktif |
-| | `get_selection` / `get_node` | Detail node yang dipilih, atau satu node berdasarkan id |
-| | `find_nodes` | Cari layer berdasarkan nama, isi teks, atau tipe, di satu node, halaman ini, atau semua halaman; `fullText` untuk teks utuh |
-| | `get_changes` | Apa yang Anda (atau rekan) ubah sejak agent terakhir melihat |
-| Design system | `get_styles` | Style lokal (warna, teks, efek) dan variable; opsional variable library tim dan style dari katalog |
-| | `define_tokens` | Buat atau perbarui variable (dengan mode Light/Dark) dan style dari satu spec |
-| | `get_components` | Komponen dan component set beserta properti dan variant-nya, komponen library yang sudah dipakai, dan isi katalog library |
-| | `create_component_set` | Gabungkan layer jadi komponen dengan variant, dan pasang properti teks, boolean, dan swap |
-| | `find_usages` / `replace_usages` | Cari di mana token, style, atau komponen dipakai, dan ganti A dengan B di semua tempat |
-| | `audit_design_system` | Token tak terpakai, nilai dobel, komponen tanpa deskripsi atau state |
-| | `list_fonts` / `find_icons` | Cari font yang tersedia, dan ikon Lucide (offline, bahasa Inggris atau Indonesia) |
-| | `save_library_catalog` | Simpan key komponen dan style file library ini, supaya bisa dipakai dari file lain |
-| Mendesain | `build_design` | Buat frame beserta seluruh isinya dari satu spec JSON, langsung (`spec`) atau dari berkas (`specPath`) |
-| | `update_nodes` | Ubah properti node yang sudah ada dengan format yang sama |
-| | `edit_layers` | Hapus, pindah, salin, dan urutkan layer |
-| | `fill_from_data` | Ulang satu kartu atau baris dengan data JSON/CSV |
-| | `sync_copy` | Ekspor semua teks layar ke file, lalu terapkan versi revisi atau terjemahannya |
-| | `place_image` | Masukkan file PNG/JPEG/GIF sebagai rectangle baru atau sebagai fill node |
-| | `link_prototype` | Hubungkan tombol ke layar tujuan di prototipe |
-| | `execute_code` | Jalankan kode Plugin API untuk hal yang tidak dicakup tool lain; kode dan datanya bisa dari berkas (`codePath`, `dataPath`) |
-| Memeriksa | `check_design` | Temukan teks terpotong, konten terpotong, kontras rendah, target sentuh kecil, warna di luar token, dan lainnya |
-| | `fix_design` | Perbaiki temuan `check_design` yang jawabannya pasti |
-| | `preview_design` | Coba layar di beberapa lebar, mode Dark, dan teks panjang, tanpa mengubah file |
-| | `export_node` | Render node ke PNG supaya agent bisa melihat hasilnya |
-| Ke kode | `get_code_context` | CSS dengan nama token, struktur, komponen, teks, dan aset sebuah layar |
-| | `export_tokens` | Tulis token ke file CSS, tema Tailwind v4, atau JSON |
-| | `export_assets` | Simpan layer sebagai SVG, PNG, JPG, atau PDF ke folder project |
-| | `prepare_handoff` | Catatan Dev Mode, status "Ready for dev", dan link ke file kode |
-| Bekerja bersama | `show_in_figma` | Pilih dan zoom ke layer yang sedang dibahas |
-| | `select_file` | Pilih file mana yang menerima perintah saat plugin berjalan di beberapa file |
-| | `save_checkpoint` | Simpan versi bernama ke version history file |
-| Pengetahuan | `get_skill` | Baca skill desain bawaan (lihat di bawah) |
+36 tools, in seven groups. The [reference](docs/reference.md#tools) says what each one does.
 
-Tool yang mengubah desain umumnya menerima `screenshot: true` untuk langsung mengembalikan PNG hasilnya.
-
-### Masukan dari berkas
-
-Spec atau data yang besar tidak perlu diketik agent sebagai argumen tool. Agent menulisnya ke berkas dengan tool miliknya sendiri, lalu memberi path-nya:
-
-| Tool | Opsi | Isi berkas |
-| --- | --- | --- |
-| `build_design` | `specPath` (pengganti `spec`) | Satu spec dalam `.json`, diperiksa sama seperti spec langsung |
-| `execute_code` | `codePath` (pengganti `code`) | Isi fungsi async dalam `.js`, `.mjs`, atau `.ts` |
-| `execute_code` | `dataPath` | Data dalam `.json`; hasil parse-nya tersedia di kode sebagai `data` |
-
-```js
-// execute_code dengan dataPath: "/tmp/screens.json"
-for (const spec of data.screens) await h.build(spec);
-return data.screens.length;
-```
-
-- Path mengikuti aturan `place_image`: `~/…`, path relatif, dan path Windows (`C:\…`, dibaca lewat `/mnt/c`). Batas ukuran 20 MB per berkas.
-- Hanya ekstensi di tabel yang diterima, dan pesan error tidak pernah mengutip isi berkas. Jadi path yang salah ketik tidak bisa membawa berkas lain (misalnya `.env`) ke Figma.
-- `dataPath` tidak menggeser nomor baris pada pesan error sintaks, dan panggilan tetap satu langkah undo.
-- Opsi ini hanya ada di server. Plugin tidak berubah, jadi cukup `bun run build` lalu sambungkan ulang MCP server.
-
-### Builder (`build_design` / `update_nodes`)
-
-Satu spec menggambarkan satu pohon node:
-
-```json
-{"type":"frame","name":"Card","width":360,"padding":24,"gap":12,"fill":"#FFFFFF","radius":16,"children":[
-  {"type":"text","text":"Upgrade to Pro","size":20,"weight":600},
-  {"type":"text","text":"Unlimited projects.","width":"fill","color":"#475569","lineHeight":1.5},
-  {"type":"line","fill":"#E2E8F0"}
-]}
-```
-
-- **Tipe node:** `frame` (auto layout vertikal bawaan), `component`, `text`, `rect`, `ellipse`, `line` (garis pembatas), `svg` (ikon, dengan nama Lucide lewat `icon: "search"` atau markup lewat `svg`), dan `instance` (komponen).
-- **Grid:** `"layout": "grid"` dengan `columns` (jumlah kolom, atau ukuran seperti `[240, "fill"]`), opsional `rows`, `gap`, dan `rowGap`. Anak mengisi sel berurutan; `columnSpan` dan `rowSpan` membuatnya melebar atau meninggi. Anak yang tidak muat di sisa baris turun ke baris berikutnya, seperti di CSS.
-- **Ukuran:** angka, `"fill"`, atau `"hug"`. Builder mengurus urutan yang diwajibkan Figma, misalnya `layoutMode` sebelum anak ditempel, `FIXED` sebelum resize, dan `FILL` sesudah node masuk ke parent.
-- **Font:** dimuat otomatis, termasuk font lama saat teks diubah. Bobot boleh angka (`600`) atau nama style.
-- **Validasi:** seluruh spec diperiksa sebelum ada node dibuat. Error menyebut lokasinya, misalnya `spec.children[2].fill: "blue-500" is not a color`, dan menyarankan nama properti yang benar (`backgroundColor` → `fill`).
-- **Penempatan:** tanpa `parentId`, hasil ditaruh di ruang kosong di kanan konten yang ada; dengan `parentId` (dan opsional `index`), hasil disisipkan ke frame itu.
-- **Layer bebas:** `absolute: true` dengan `x`, `y` mengeluarkan node dari alur auto layout. `constraints` (`left`/`right`/`center`/`stretch`/`scale` dan `top`/`bottom`/…) mengatur cara node mengikuti parent saat ukurannya berubah, misalnya `{ "horizontal": "stretch", "vertical": "bottom" }` untuk bar di tepi bawah.
-
-### Token, komponen, dan data
-
-- **`define_tokens`** mencocokkan berdasarkan nama. Menjalankannya lagi hanya mengubah yang berbeda, tidak membuat dobel, dan tidak menghapus apa pun. Nilai bisa berupa warna, angka, alias (`"{blue/500}"`), atau satu nilai per mode. Paket Figma yang hanya mengizinkan satu mode tetap jalan: mode yang tidak bisa dibuat dilaporkan di `skippedModes`.
-- **`replace_usages`** mengubah layer biasa dan komponen utama dulu, lalu token yang mengambil nilainya dari sana, lalu override di instance. `dryRun: true` hanya melaporkan.
-- **`fill_from_data`** mencocokkan kolom dengan nama layer atau properti komponen, dan mengisi `{{kolom}}` di dalam teks. Kolom bernilai true/false menampilkan atau menyembunyikan layer. Batasnya 200 baris. CSV dari Excel dengan pemisah titik koma juga terbaca.
-- **`sync_copy`** menyimpan teks asli di samping teks baru. Teks yang berubah di Figma sejak diekspor dilaporkan sebagai konflik, bukan ditimpa. Dengan `copyName`, hasilnya masuk ke salinan layar, misalnya untuk bahasa lain. Di CSV, id diawali `#` supaya Excel tidak mengubahnya jadi jam.
-- **`preview_design`** bekerja pada salinan sementara yang dibatalkan lagi setelahnya. File dan riwayat undo tidak berubah.
-
-### File yang ditulis ke project
-
-`export_tokens`, `export_assets`, dan `sync_copy` menulis ke disk. Path relatif dihitung dari folder tempat agent berjalan. File yang sudah ada dan isinya berbeda tidak ditimpa kecuali diminta (`overwrite: true`). Pengecualiannya hasil `export_tokens` sendiri, yang ditandai di baris pertamanya dan boleh diperbarui.
-
-### Kode Plugin API
-
-`execute_code` tetap tersedia untuk hal yang butuh logika. Kodenya diturunkan ke ES2016 di server, jadi agent boleh memakai sintaks modern atau TypeScript. Di dalamnya, objek `h` menyediakan builder yang sama: `h.build`, `h.apply`, `h.setText`, `h.font`, `h.paint`, dan `h.color`. Tiga helper lain menutup jebakan Figma yang sering kena:
-
-- `h.clone(node, { parent, index })`: menyalin node. Pakai ini, bukan `node.clone()`, saat salinan masuk ke frame dengan mode variable lain (misalnya dari layar Dark ke layar Light). Salinan biasa tetap membawa warna mode asalnya.
-- `h.refreshVariables(node)`: meminta Figma menghitung ulang warna yang terikat variable pada node dan isinya. Ini perbaikan untuk temuan `stale-variable`.
-- `h.annotate(node, "catatan **markdown**", "Development")`: menambah anotasi Dev Mode tanpa menghapus yang sudah ada.
-
-Untuk menghapus, memindah, menyalin, atau mengurutkan layer, pakai `edit_layers`; aturan mode warna di atas sudah termasuk.
-
-### Design system
-
-Spec bisa memakai token dan komponen file, alih-alih nilai mentah:
-
-```json
-{"type":"frame","fill":{"variable":"color/surface"},"gap":{"variable":"spacing/4"},"effectStyle":"Shadow/Card","children":[
-  {"type":"text","text":"Pengaturan","textStyle":"Heading/H2"},
-  {"type":"instance","component":"Button","variant":{"Size":"Large"},"props":{"Label":"Simpan"}}
-]}
-```
-
-- **Variable:** `{ "variable": "nama" }` untuk warna (fill, stroke, warna teks) dan angka (gap, padding, radius, strokeWeight). Nama boleh `Koleksi/nama`, id, atau key library.
-- **Style:** `{ "style": "nama" }` untuk paint style, `textStyle` untuk teks, `effectStyle` untuk bayangan.
-- **Instance:** `type: "instance"` dengan `component` (nama, id, atau key), `variant`, `props` (properti teks/boolean/swap), dan `texts` (override layer teks berdasarkan nama). `update_nodes` bisa mengganti variant dan properti instance yang sudah ada.
-- **Gambar:** `place_image` mengembalikan `imageHash` yang bisa dipakai lagi sebagai `fill: { "image": "<hash>" }`.
-- **Pesan error:** kesalahan menyebut pilihan yang tersedia, misalnya opsi variant, daftar properti, atau nama variable yang mirip.
-
-#### Library tim
-
-Plugin API tidak bisa melihat isi library, tapi bisa mengimpor berdasarkan key.
-
-- **Variable library:** langsung bisa dipakai lewat nama (izin `teamlibrary`).
-- **Komponen dan style library:**
-  1. Buka file library sekali, jalankan plugin di sana, lalu minta agent memanggil `save_library_catalog`.
-  2. Katalog disimpan di `~/.figma-mcp-bridge/libraries/` (bisa diubah dengan `FIGMA_BRIDGE_DATA_DIR`).
-  3. Di file lain, `get_components` dan `get_styles` menampilkan isinya beserta key, dan builder mengimpornya saat dipakai.
-
-  Hanya item yang sudah dipublish yang bisa diimpor.
-- **Komponen library yang sudah dipakai di file** langsung terdeteksi dari instance-nya.
-
-### Skill bawaan
-
-Server membawa pengetahuan desain dalam bentuk skill (`skills/<nama>/SKILL.md`), ditulis khusus untuk tool di bridge ini:
-
-| Skill | Isi |
+| Group | Tools |
 | --- | --- |
-| `design-direction` | Merancang layar: pahami tugasnya, baca design system file, rencanakan, bangun dengan `build_design`, lalu tinjau. Termasuk daftar kebiasaan yang membuat desain terlihat generik |
-| `design-system` | Menyusun variable (primitives → semantic dengan mode Light/Dark, spacing, radius), text/effect style, dan komponen dengan variant dan properti, lalu mengaudit dan merapikannya |
-| `accessibility` | WCAG 2.2 AA saat mendesain: kontras, ukuran teks dan target, state fokus/error, warna bukan satu-satunya penanda, catatan handoff, dan cara audit tanpa mengedit |
-| `ux-writing` | Teks antarmuka: tombol, label, error, empty state, konfirmasi, format angka/tanggal Indonesia dan Inggris, dan pola yang terdengar seperti tulisan mesin |
+| **Read** | `get_status` `get_document_info` `get_selection` `get_node` `find_nodes` `get_changes` |
+| **Design system** | `get_styles` `define_tokens` `get_components` `create_component_set` `find_usages` `replace_usages` `audit_design_system` `list_fonts` `find_icons` `save_library_catalog` |
+| **Design** | `build_design` `update_nodes` `edit_layers` `fill_from_data` `sync_copy` `place_image` `link_prototype` `execute_code` |
+| **Check** | `check_design` `fix_design` `preview_design` `export_node` |
+| **To code** | `get_code_context` `export_tokens` `export_assets` `prepare_handoff` |
+| **Work together** | `show_in_figma` `select_file` `save_checkpoint` |
+| **Knowledge** | `get_skill` |
 
-Skill tersedia lewat tiga jalur:
+Four ready-made prompts come with them: `design_screen`, `audit_design`, `setup_design_system` and `review_copy`. In Claude Code they appear as `/mcp__figma-bridge__design_screen` and so on.
 
-- **Tool `get_skill`:** agent membacanya sendiri sebelum mulai. Instruksi server mengarahkan agent ke skill yang sesuai.
-- **Resource MCP:** `skill://figma-bridge/<nama>`, bisa dilampirkan manual.
-- **Prompt MCP:** perintah siap pakai yang menyertakan skill terkait.
+## Safety
 
-| Prompt | Fungsi |
+- **Undo works as you expect.** One call is one step in Figma's history. Component properties and Dev Mode status are the exception, because Figma closes a step for each of those.
+- **Failures leave nothing behind.** A call that fails or times out is rolled back, and its code can no longer touch the file. Your own earlier edits stay.
+- **Existing work is protected.** The agent is told to save a named version before changing a design it did not make, and a component that still has instances is not deleted by accident.
+- **Your files are not overwritten.** An export that would replace a different file is refused unless you ask for it.
+
+The [reference](docs/reference.md#safety) covers the edge cases.
+
+## Limits
+
+- Figma desktop has to be open with the plugin running. There is no headless mode.
+- The agent works in open files only. Comments, version history and project lists exist only in Figma's REST API.
+- One agent session at a time, because the bridge uses one port.
+- Screenshots need the Figma window to be visible. The other tools keep working in the background, except switching pages.
+
+## Troubleshooting
+
+| You see | Do |
 | --- | --- |
-| `design_screen` | Rancang layar dari brief (argumen `brief`, opsional `platform`) |
-| `audit_design` | Tinjau frame tanpa mengedit: aksesibilitas, copy, konsistensi token |
-| `setup_design_system` | Buat atau perluas variable, style, dan komponen |
-| `review_copy` | Usulkan perbaikan teks; diterapkan setelah disetujui |
+| The plugin keeps saying **Waiting for MCP server…** | Start your agent. On WSL, Windows may not reach `localhost:3055`: see [common problems](docs/reference.md#common-problems) |
+| **Port 3055 is already in use** | Another agent session runs this server. Close one of them |
+| **The plugin is version X but this MCP server is Y** | [Update both](docs/reference.md#after-an-update) |
+| A screenshot fails because the window is hidden | Put Figma beside your terminal; Figma does not render while minimized or fully covered |
 
-Di Claude Code, prompt muncul sebagai perintah `/mcp__figma-bridge__design_screen` dan seterusnya. Di Claude Desktop, prompt ada di menu lampiran (+) bagian figma-bridge.
-
-Teks skill ditulis untuk project ini. Sumber ide dan lisensinya tercantum di `skills/NOTICE.md`.
-
-### Pemeriksaan desain
-
-`check_design` memeriksa sebuah frame beserta isinya. Setiap temuan menyebut id node, jalur layer, dan saran perbaikan.
-
-| Tingkat | Aturan |
-| --- | --- |
-| error | teks tidak muat di kotaknya; font tidak terpasang |
-| warning | konten terpotong oleh frame yang meng-clip; anak keluar dari parent auto layout; layer berada sepenuhnya di luar frame-nya; frame auto layout masih 100px bawaan; kontras teks di bawah WCAG AA; border dan ikon kontrol di bawah 3:1; target sentuh di bawah 24px; warna sama dengan token tapi tidak terhubung; salinan yang masih menampilkan warna mode variable lain (`stale-variable`) |
-| info | warna di luar palet file; teks tanpa text style; nama layer bawaan ("Frame 12"); target sentuh di bawah 44px di layar ponsel |
-
-Kontrol (tombol, input, link, dan sejenisnya) dikenali dari nama layer, nama komponen, atau link prototipenya.
-
-`fix_design` memperbaiki empat aturan yang jawabannya bisa pasti: warna yang cocok dengan tepat satu token (`unlinked-token`), teks yang cocok dengan tepat satu text style (`unstyled-text`), kotak teks yang terlalu pendek (`text-overflow`), dan `stale-variable`. Sisanya dikembalikan di `needsDecision` beserta pilihannya.
-
-Tool yang mengubah desain otomatis menjalankan pemeriksaan ini dan melaporkan error dan warning di field `check`, jadi agent bisa langsung memperbaikinya. Isi instance diperiksa di komponen utamanya. Aturan `stale-variable` hanya jalan di `check_design`, karena Figma baru menyimpan warna hasil variable sesaat setelah sebuah panggilan selesai.
-
-Catatan teknis untuk `stale-variable`: di Figma, node hasil `clone()` yang langsung dipindah ke frame bermode lain tetap menyimpan warna mode asalnya, baik di `fills` maupun di layar, walau ikatan variable-nya utuh. Memasang ulang paint yang sama tidak membantu. Menyetel mode eksplisit lalu mengembalikannya membuat Figma menghitung ulang seluruh isi node; itulah yang dilakukan `h.refreshVariables`.
-
-### Keamanan
-
-- Setiap panggilan yang mengubah dokumen menjadi **satu langkah undo** (Ctrl+Z di Figma). Panggilan yang tidak mengubah apa pun tidak menambah langkah. Pengecualiannya properti komponen dan status Dev Mode: Figma menutup langkah undo setiap kali salah satunya diubah, jadi `create_component_set` bisa menjadi beberapa langkah. Kalau panggilannya gagal, semua langkah itu tetap dibatalkan.
-- Kalau panggilan gagal atau melewati batas waktu, **semua perubahannya dibatalkan otomatis**. Langkah sebelumnya, termasuk editan manual Anda, tidak ikut terbatalkan.
-- Kode yang masih menunggu saat itu (`await`, cabang lain dari `Promise.all`, timer) **ikut dihentikan**, jadi tidak bisa lagi mengubah file setelah pembatalan. Ada dua pengecualian: panggilan API Figma yang sedang berjalan tidak bisa ditarik kembali, dan listener dari `figma.on` tidak ikut dilepas.
-- Perubahan dijalankan satu per satu, jadi dua panggilan tidak saling menyela.
-- Kode yang memanggil `figma.commitUndo()`, `figma.triggerUndo()`, atau `figma.closePlugin()` ditolak sebelum dijalankan.
-- Agent diminta memanggil `save_checkpoint` sebelum mengubah desain yang sudah ada.
-- `edit_layers` menolak menghapus komponen yang masih punya instance, kecuali diminta dengan `evenIfUsed: true`.
-- Link Dev Mode dari `prepare_handoff` disimpan Figma di luar riwayat file, jadi tidak ikut undo. Di sebagian paket Figma menolaknya; penolakan itu dilaporkan dan bagian lain tetap jadi.
-
-Catatan teknis: di Figma, `triggerUndo()` membatalkan perubahan yang belum di-commit **ditambah** satu langkah ter-commit sebelumnya, bahkan saat tidak ada perubahan baru. Karena itu rollback memasang satu perubahan penanda, meng-commit, baru membatalkan (lihat `plugin/src/mutation.ts`).
-
-JavaScript tidak bisa dihentikan dari luar, tapi kode yang menunggu hanya bisa bangun lewat callback. Karena itu setiap callback promise dan timer milik sebuah panggilan dibungkus, lalu diabaikan begitu panggilannya dibatalkan (lihat `plugin/src/run.ts`). Mekanisme ini bergantung pada target build ES2016, yang mengubah `await` menjadi callback; jangan dinaikkan ke ES2017.
-
-## Masalah umum
-
-- **Plugin terus "Waiting for MCP server…"**: agent belum berjalan, atau Windows tidak bisa menjangkau `localhost:3055` di WSL. Untuk kasus kedua, aktifkan `networkingMode=mirrored` di `%UserProfile%\.wslconfig` lalu `wsl --shutdown`.
-- **`export_node` atau `screenshot` gagal karena jendela tersembunyi**: Figma berhenti me-render saat jendelanya diminimize atau tertutup penuh oleh jendela lain. Taruh Figma berdampingan dengan terminal. Tool lain tetap jalan di latar belakang, kecuali pindah halaman (`figma.setCurrentPageAsync`), yang menunggu sampai jendela terlihat lagi.
-- **"the Figma plugin is version X but this MCP server is Y"**: ikuti langkah [Setelah update](#setelah-update).
-- **Error izin `teamlibrary`**: plugin masih memakai manifest lama. Salin ulang `manifest.json` (atau import ulang manifest), lalu jalankan ulang plugin.
-- **"Port 3055 is already in use"**: ada sesi agent lain yang menjalankan server ini. Tutup salah satunya.
-- **Ganti port**: ubah di tiga tempat, yaitu env `FIGMA_BRIDGE_PORT`, `WS_URL` di `plugin/ui.html`, dan `devAllowedDomains` di `plugin/manifest.json`.
-
-## Pengembangan
+## Development
 
 ```bash
-bun run test        # build, lalu tes end-to-end di Bun
-bun run test:node   # tes yang sama di Node, memakai `node --test`
+bun run test        # build, then the end-to-end tests on Bun
+bun run test:node   # the same tests on Node
 ```
 
-Setiap berkas tes punya port sendiri. `TEST_PORT_OFFSET=100` menggeser semuanya, supaya Bun dan Node bisa diuji bersamaan.
+The tests run a real MCP client against the real server and plugin code, with a mocked Figma API that copies the rules that usually cause errors. The [reference](docs/reference.md#development) maps the source files.
 
-Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plugin/code.js`, dengan API Figma tiruan di `test/mock-figma.mjs`. Mock itu meniru aturan Figma yang sering bikin error: font harus dimuat, `FILL`/`HUG` hanya di tempat yang valid, dynamic page loading, dan semantik undo yang diamati di Figma asli.
+## Credits
 
-| Bagian | Lokasi |
-| --- | --- |
-| Server MCP dan tool dasar | `src/server.ts` |
-| Tool lain, per kelompok | `src/tools/` |
-| Baca/tulis file, CSV, dan berkas spec/kode/data | `src/files.ts` |
-| Format token (CSS, Tailwind, JSON) | `src/token-format.ts` |
-| Ikon Lucide dan pencariannya | `src/icons.ts` |
-| Jembatan WebSocket | `src/bridge.ts` |
-| Protokol bersama dan versi | `src/protocol.ts` |
-| Skema spec untuk agent | `src/spec-schema.ts` |
-| Katalog library | `src/catalog.ts` |
-| Plugin: loop pesan | `plugin/src/code.ts` |
-| Plugin: builder | `plugin/src/builder.ts` |
-| Plugin: pencarian variable/style/komponen | `plugin/src/library.ts` |
-| Plugin: pemeriksaan, perbaikan, preview | `plugin/src/checks.ts`, `fix.ts`, `preview.ts` |
-| Plugin: token, pemakaian, audit | `plugin/src/tokens.ts`, `usages.ts`, `audit.ts` |
-| Plugin: layer, komponen, data, teks | `plugin/src/layers.ts`, `components.ts`, `data.ts`, `copy.ts` |
-| Plugin: konteks kode, handoff, prototipe | `plugin/src/code-context.ts`, `handoff.ts` |
-| Plugin: perubahan oleh pengguna | `plugin/src/changes.ts` |
-| Plugin: undo dan rollback | `plugin/src/mutation.ts` |
-| Plugin: menghentikan kode yang masih menunggu | `plugin/src/run.ts` |
-| Skill bawaan (dimuat oleh `src/skills.ts`) | `skills/` |
+Icons come from [Lucide](https://lucide.dev). The sources behind the skills are listed in [skills/NOTICE.md](skills/NOTICE.md).
 
-## Batasan
-
-- Figma harus terbuka dan plugin harus berjalan; tidak bisa headless.
-- Hanya file yang sedang dibuka. Kalau plugin berjalan di beberapa file, perintah dikirim ke yang terakhir terhubung, atau ke file yang dipilih dengan `select_file`.
-- `get_changes` hanya memantau halaman yang dibuka selama plugin berjalan. Editan Anda yang jatuh tepat saat agent sedang mengubah file (sampai 0,4 detik sesudahnya) bisa terlewat, karena Figma tidak membedakan keduanya.
-- Satu sesi agent pada satu waktu (satu port).
-- Komentar, membaca version history, dan daftar file/project tidak tersedia (itu hanya ada di REST API).
+This project is not affiliated with or endorsed by Figma, Inc. Figma is a trademark of Figma, Inc.
