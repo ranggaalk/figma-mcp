@@ -18,7 +18,7 @@ export async function compileSnippet(code: string, dataJson?: string): Promise<s
       `The code calls figma.${forbidden[1]}(), which was not run. ` +
         (forbidden[1] === "closePlugin"
           ? "Closing the plugin disconnects this bridge."
-          : "The bridge manages undo itself: each call is one undo step and is rolled back automatically if it fails.") +
+          : "The bridge manages undo. Failed edits can leave changes.") +
         " Remove the call and try again.",
     );
   }
@@ -27,7 +27,7 @@ export async function compileSnippet(code: string, dataJson?: string): Promise<s
   const data = dataJson === undefined ? "" : ` const data = JSON.parse(${literal(dataJson)});`;
   const wrapped = `var __figmaBridgeMain = async function (figma, console, h) {${data}\n${code}\n};`;
   try {
-    const { code: compiled } = await transform(wrapped, { loader: "ts", target: "es2016" });
+    const { code: compiled } = await transform(wrapped, { loader: "ts", target: "es2016", legalComments: "none" });
     return compiled;
   } catch (err) {
     const errors = (err as { errors?: Array<{ text: string; location?: { line: number; column: number } | null }> })

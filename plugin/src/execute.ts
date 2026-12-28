@@ -44,7 +44,7 @@ export interface ExecuteOutcome {
   json: Json;
 }
 
-/** Runs inside runMutation, which makes the call one undo step and rolls it back on failure. */
+/** Runs inside runMutation. Native effects can outlive an interrupted script. */
 export async function executeCode(params: { compiled: string }): Promise<ExecuteOutcome> {
   if (typeof params.compiled !== "string") throw new Error("No code was provided");
   const logs: string[] = [];

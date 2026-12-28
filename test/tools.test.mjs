@@ -68,6 +68,17 @@ after(async () => {
   await server.close();
 });
 
+test("the instructions lead to the skills in the one line every client shows", async () => {
+  const instructions = server.client.getInstructions();
+  const [first] = instructions.split("\n");
+  assert.ok(first.length <= 250, `line one has ${first.length} characters; Codex cuts it at 250`);
+  for (const word of ["get_skill", "ui-design", "design-direction", "polish-screen"]) assert.ok(first.includes(word), `line one names ${word}`);
+  assert.ok(instructions.length <= 2900, `${instructions.length} characters`);
+  const { tools } = await server.client.listTools();
+  const build = tools.find((t) => t.name === "build_design");
+  assert.match(build.description.split("\n")[0], /ui-design skill with get_skill/);
+});
+
 test("all tools are registered", async () => {
   const { tools } = await server.client.listTools();
   const names = tools.map((t) => t.name);
@@ -77,11 +88,19 @@ test("all tools are registered", async () => {
       "audit_design_system", "build_design", "check_design", "create_component_set", "define_tokens", "edit_layers", "execute_code",
       "export_assets", "export_node", "export_tokens", "fill_from_data", "find_icons", "find_nodes", "find_usages", "fix_design",
       "get_changes", "get_code_context", "get_components", "get_document_info", "get_node", "get_selection", "get_skill", "get_status",
-      "get_styles", "link_prototype", "list_fonts", "place_image", "prepare_handoff", "preview_design", "replace_usages",
+      "get_styles", "link_prototype", "list_fonts", "make_palette", "place_image", "prepare_handoff", "preview_design", "replace_usages",
       "save_checkpoint", "save_library_catalog", "select_file", "show_in_figma", "sync_copy", "update_nodes",
     ],
   );
   for (const tool of tools) assert.ok(tool.description && tool.annotations, `${tool.name} needs a description and annotations`);
+  const preview = tools.find((tool) => tool.name === "preview_design");
+  assert.equal(preview.annotations.readOnlyHint, false);
+  assert.match(preview.description, /temporary copies.*undo history/i);
+  for (const name of ["fill_from_data", "save_library_catalog", "export_tokens", "export_assets", "sync_copy"]) {
+    const { annotations } = tools.find((tool) => tool.name === name);
+    assert.equal(annotations.readOnlyHint, false, name);
+    assert.equal(annotations.destructiveHint, true, name);
+  }
 });
 
 test("get_status reports file, page, window and versions", async () => {

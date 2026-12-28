@@ -8,8 +8,21 @@ const MAX_DATA_BYTES = 10 * 1024 * 1024;
 /** For specPath, codePath and dataPath: the same limit as images. */
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 
-/** Written into every generated text file; its presence means the file may be replaced. */
+/** Used in the CSS header and the top-level JSON description of token exports. */
 export const GENERATED_MARK = "Generated from Figma by figma-mcp-bridge";
+
+function isTokenExport(bytes: Buffer): boolean {
+  const text = bytes.toString("utf8").replace(/^\uFEFF/, "");
+  const firstLine = text.split(/\r?\n/, 1)[0];
+  if (firstLine.startsWith(`/* ${GENERATED_MARK} (`) && firstLine.endsWith("). Change the tokens in Figma and export again. */")) return true;
+  if (!text.trimStart().startsWith("{")) return false;
+  try {
+    const description = JSON.parse(text).$description;
+    return typeof description === "string" && description.startsWith(`${GENERATED_MARK} (`) && description.endsWith(")");
+  } catch {
+    return false;
+  }
+}
 
 /** Accepts ~/…, relative paths, and Windows paths such as C:\Users\me\logo.png (read through /mnt/c under WSL). */
 export function normalizePath(input: string): string {
@@ -48,17 +61,22 @@ export type WriteStatus = "created" | "replaced" | "unchanged";
  * Writes a file, creating its folder. A file that is already there and differs is
  * only replaced when asked for, or when this server generated it itself.
  */
-export async function writeOutput(path: string, data: string | Buffer, options: { overwrite: boolean; generated?: boolean }): Promise<WriteStatus> {
+export async function writeOutput(path: string, data: string | Buffer, options: { overwrite: boolean; generated?: boolean; signal?: AbortSignal }): Promise<WriteStatus> {
+  options.signal?.throwIfAborted();
   const bytes = typeof data === "string" ? Buffer.from(data, "utf8") : data;
   const before = await existing(path);
   if (before) {
     if (before.equals(bytes)) return "unchanged";
-    const ours = options.generated === true && before.includes(GENERATED_MARK);
+    const ours = options.generated === true && isTokenExport(before);
     if (!options.overwrite && !ours) throw new Error(`${path} already exists and is different. Pass overwrite: true to replace it, or choose another name.`);
   } else {
+    options.signal?.throwIfAborted();
     await mkdir(dirname(path), { recursive: true });
   }
-  await writeFile(path, bytes);
+  // Don't interrupt a write already in progress: it could leave a partial file.
+  options.signal?.throwIfAborted();
+  // A second writer may have created the file since existing() checked it.
+  await writeFile(path, bytes, { flag: before || options.overwrite ? "w" : "wx" });
   return before ? "replaced" : "created";
 }
 

@@ -2,7 +2,7 @@
 
 import type { CommandParams } from "../../src/protocol";
 import { fontsOfTextNode, loadFonts } from "./fonts";
-import { cloneInto, instanceAround, targetNode, walk } from "./layers";
+import { cloneInto, instanceAround, isInside, requireUnused, targetNode, walk } from "./layers";
 import { errorMessage, safe, type Json } from "./util";
 
 type Row = Record<string, unknown>;
@@ -105,6 +105,18 @@ class Filler {
     return plan;
   }
 
+  private readonly placeholder = (name: string) => this.columns.filter((column) => column === name || plain(column) === plain(name))[0];
+
+  /** Whether any of the records has a value that would go somewhere in this row. */
+  matches(row: SceneNode, records: Row[]): boolean {
+    return this.planFor(row).some(({ slot, column }) => {
+      if (slot.kind === "text" && slot.template) {
+        return (slot.template.match(PLACEHOLDER) || []).some((whole) => this.placeholder(whole.slice(2, -2).trim()) !== undefined);
+      }
+      return column !== undefined && (slot.kind !== "visible" || records.some((record) => flagOf(record[column]) !== undefined));
+    });
+  }
+
   async fill(row: SceneNode, record: Row, index: number): Promise<void> {
     const properties: Array<{ node: InstanceNode; values: Record<string, string | boolean> }> = [];
     const plan = this.planFor(row);
@@ -118,7 +130,7 @@ class Filler {
       try {
         if (slot.kind === "text" && slot.template) {
           const text = slot.template.replace(PLACEHOLDER, (whole, name: string) => {
-            const key = this.columns.filter((c) => c === name || plain(c) === plain(name))[0];
+            const key = this.placeholder(name);
             if (key === undefined) return whole;
             note(key, slot.layer);
             return asText(record[key]);
@@ -162,7 +174,8 @@ class Filler {
   }
 }
 
-export async function fillFromData(params: CommandParams["fill_from_data"]): Promise<{ json: Json; touched: SceneNode[] }> {
+export async function fillFromData(params: CommandParams["fill_from_data"], beginWrite: () => void): Promise<{ json: Json; touched: SceneNode[] }> {
+  if (typeof params.nodeId !== "string" || !params.nodeId.trim()) throw new Error("fill_from_data requires a non-empty nodeId.");
   const template = await targetNode(params.nodeId, "the card or row to repeat");
   if (instanceAround(template)) throw new Error(`"${template.name}" is inside an instance, where layers cannot be added. Detach the instance, or change its main component.`);
   if (template.type === "COMPONENT" || template.type === "COMPONENT_SET") {
@@ -181,6 +194,11 @@ export async function fillFromData(params: CommandParams["fill_from_data"]): Pro
 
   const parent = template.parent as BaseNode & ChildrenMixin;
   const others = params.replaceSiblings ? (parent.children.filter((node) => node !== template && node.type === template.type && node.name === template.name) as SceneNode[]) : [];
+  // A matching frame may contain a main component used outside this list.
+  // Check the entire set before copying, editing or removing any rows.
+  const removing = new Set(others.map((node) => node.id));
+  const isGoing = (instance: BaseNode) => isInside(instance, (up) => removing.has(up.id));
+  for (const node of others) await requireUnused(node, `replaceSiblings (${node.id})`, isGoing, "");
   const flows = "layoutMode" in parent && (parent as FrameNode).layoutMode !== "NONE";
   const gap = params.gap !== undefined ? params.gap : 16;
 
@@ -188,6 +206,14 @@ export async function fillFromData(params: CommandParams["fill_from_data"]): Pro
   const removed = others.length;
   const rows: SceneNode[] = [template];
   let index = parent.children.indexOf(template);
+  const flags = columns.filter((column) => {
+    const values = records.map((record) => record[column]).filter((value) => !isEmpty(value));
+    return values.length > 0 && values.every((value) => flagOf(value) !== undefined);
+  });
+  const filler = new Filler(columns, mapping, flags);
+  const noMatch = `No column matches a layer of "${template.name}". Columns: ${columns.join(", ")}. Layers: ${layerNames.join(", ") || "none"}. Name layers after the columns, write {{column}} in a text, or pass mapping`;
+  if (!filler.matches(template, records)) throw new Error(noMatch);
+  beginWrite();
   for (let i = 1; i < records.length; i++) {
     const copy = await cloneInto(template, parent, ++index);
     if (!flows) {
@@ -198,18 +224,11 @@ export async function fillFromData(params: CommandParams["fill_from_data"]): Pro
   }
   for (const node of others) node.remove();
 
-  const flags = columns.filter((column) => {
-    const values = records.map((record) => record[column]).filter((value) => !isEmpty(value));
-    return values.length > 0 && values.every((value) => flagOf(value) !== undefined);
-  });
-  const filler = new Filler(columns, mapping, flags);
   for (let i = 0; i < rows.length; i++) await filler.fill(rows[i], records[i], i);
 
   const unused = columns.filter((column) => !filler.used[column]);
   const json: Json = { rows: rows.length, removed, filled: filler.used, ids: rows.map((row) => row.id) };
-  if (!Object.keys(filler.used).length) {
-    throw new Error(`No column matches a layer of "${template.name}". Columns: ${columns.join(", ")}. Layers: ${layerNames.join(", ") || "none"}. Name layers after the columns, write {{column}} in a text, or pass mapping`);
-  }
+  if (!Object.keys(filler.used).length) throw new Error(noMatch);
   if (unused.length) json.unusedColumns = unused;
   if (filler.problems.length) json.problems = filler.problems.slice(0, 20);
   if (unused.length || filler.problems.length) json.layers = layerNames;

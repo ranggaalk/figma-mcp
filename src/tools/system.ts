@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { outputPath, writeOutput } from "../files.js";
 import { iconSvg, searchIcons } from "../icons.js";
+import { loadPalette } from "../palette.js";
 import { BUILD_TIMEOUT_MS, LONG_TIMEOUT_MS, PLUGIN_TIMEOUT_MARGIN_MS } from "../protocol.js";
 import { formatTokens, type TokenData } from "../token-format.js";
 import { normalizeNodeId, optionalId, READ_TIMEOUT_MS, resultWithScreenshot, SCAN_TIMEOUT_MS, screenshotSchema, textResult, type ToolContext } from "../tool-context.js";
@@ -16,7 +17,7 @@ export function registerSystemTools({ server, bridge, guarded }: ToolContext): v
     {
       title: "Create or update design tokens",
       description: [
-        "Create or update variables (with modes such as Light and Dark) and text, color and effect styles from one spec, in one undo step. Matching is by name, so running it again updates what changed and never duplicates; tokens the spec does not mention are left alone.",
+        "Create or update variables (with modes such as Light and Dark) and text, color and effect styles from one spec, usually in one undo step. Matching is by name, so running it again updates what changed and never duplicates; tokens the spec does not mention are left alone.",
         "",
         'A variable is a value ("#0969DA", 16, true), an alias ("{blue/500}"), one of those per mode ({"Light":"{white}","Dark":"{gray/900}"}), or {"value":…, "scopes":["TEXT_FILL"], "codeSyntax":{"web":"var(--bg)"}, "description":"…", "type":"string"}. The type follows from the value; text needs "type":"string".',
         "Example:",
@@ -37,12 +38,47 @@ export function registerSystemTools({ server, bridge, guarded }: ToolContext): v
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    (params) =>
+    (params, { signal }) =>
       guarded(async () => {
         if (!params.collections && !params.textStyles && !params.paintStyles && !params.effectStyles) {
           throw new Error("Nothing to define: pass collections, textStyles, paintStyles or effectStyles.");
         }
-        return textResult(await bridge.request("define_tokens", params, BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS));
+        return textResult(await bridge.request("define_tokens", params, BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS, signal));
+      }),
+  );
+
+  server.registerTool(
+    "make_palette",
+    {
+      title: "Make a colour palette with checked contrast",
+      description: [
+        "From one brand colour, make roles for a light and a dark mode (page, surface, text, lines, main, danger, warning, success) with measured contrast. The brand colour itself stays as given. Changes nothing in Figma: pass `tokens` on to define_tokens.",
+        "Use it when the file has no colours yet; a file's own variables come first (get_styles). With `pairs` it measures text on backgrounds instead, and names the nearest colour that passes.",
+      ].join("\n"),
+      inputSchema: {
+        color: z.string().optional().describe('The brand or main colour, e.g. "#0B6342".'),
+        accent: z.string().optional().describe("A second colour with a role of its own."),
+        format: z.enum(["figma", "css", "ramp"]).default("figma").describe('"figma": input for define_tokens. "css": custom properties. "ramp": eleven steps of the colour.'),
+        pairs: z
+          .array(z.object({ text: z.string(), background: z.string() }))
+          .min(1)
+          .max(50)
+          .optional()
+          .describe('Pairs to measure, e.g. [{"text":"#6B7280","background":"#FFFFFF"}].'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ color, accent, format, pairs }) =>
+      guarded(async () => {
+        if (!color && !pairs) throw new Error("Pass color to make a palette, or pairs to measure contrast.");
+        const palette = await loadPalette();
+        const measured = pairs ? { pairs: pairs.map((pair) => palette.checkPair(pair.text, pair.background)) } : {};
+        if (!color) return textResult(measured);
+        if (format === "ramp") return textResult({ ramp: palette.makeRamp(color), ...measured });
+        const theme = palette.makeTheme(color, accent);
+        const contrast = theme.weak.length ? { tooLittleContrast: theme.weak } : { contrast: `All ${theme.checked} pairs of text and controls pass.` };
+        const notes = theme.notes.length ? { notes: theme.notes } : {};
+        return textResult({ ...(format === "css" ? { css: palette.themeCss(theme) } : { tokens: palette.themeTokens(theme) }), ...contrast, ...notes, ...measured });
       }),
   );
 
@@ -63,15 +99,15 @@ export function registerSystemTools({ server, bridge, guarded }: ToolContext): v
           .describe('CSS selector for the modes after the first, e.g. ".{mode}" for class="dark".'),
         overwrite: z.boolean().default(false).describe("Replace an existing file that this tool did not generate."),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
-    ({ format, path, collections, includeStyles, modeSelector, overwrite }) =>
+    ({ format, path, collections, includeStyles, modeSelector, overwrite }, { signal }) =>
       guarded(async () => {
         const target = path === undefined ? undefined : outputPath(path);
-        const data = (await bridge.request("get_tokens", {}, READ_TIMEOUT_MS)) as TokenData;
+        const data = (await bridge.request("get_tokens", {}, READ_TIMEOUT_MS, signal)) as TokenData;
         const { text, count } = formatTokens(data, { format, collections, styles: includeStyles, modeSelector });
         if (!target) return textResult(text);
-        const status = await writeOutput(target, text, { overwrite, generated: true });
+        const status = await writeOutput(target, text, { overwrite, generated: true, signal });
         return textResult({ path: target, status, tokens: count, format });
       }),
   );
@@ -112,23 +148,28 @@ export function registerSystemTools({ server, bridge, guarded }: ToolContext): v
     {
       title: "Replace a token or component everywhere",
       description:
-        "Make every layer that uses one variable, style or component use another, in one undo step. Swapped instances keep their texts and overrides where the new component has the same properties. The old one stays in the file. Try it with dryRun first when many layers are involved.",
+        "Make every layer that uses one variable, style or component use another, usually in one undo step. Swapped instances keep their texts and overrides where the new component has the same properties. The old one stays in the file. Try it with dryRun first when many layers are involved.",
       inputSchema: {
         kind: usageKind,
         from: z.string().describe("Name, id or library key of what to replace."),
         to: z.string().describe("Name, id or library key of the replacement; must be of the same type."),
-        withinNodeId: z.string().optional().describe("Only replace inside this node."),
+        withinNodeId: z.string().trim().min(1).optional().describe("Restrict layer changes to this node and its descendants."),
         allPages: z.boolean().default(true),
-        inTokens: z.boolean().default(true).describe("Variables: also change the tokens and styles that take their value from it."),
+        inTokens: z.boolean().optional().describe("Variables: also update file-wide tokens and styles. Defaults to false with withinNodeId or allPages: false, true for the whole file."),
         dryRun: z.boolean().default(false).describe("Only report what would change."),
         screenshot: screenshotSchema,
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
-    ({ withinNodeId, ...params }) =>
+    ({ withinNodeId, inTokens, ...params }, { signal }) =>
       guarded(async () =>
         resultWithScreenshot(
-          await bridge.request("replace_usages", { ...params, withinNodeId: optionalId(withinNodeId) }, LONG_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS),
+          await bridge.request(
+            "replace_usages",
+            { ...params, withinNodeId: optionalId(withinNodeId), inTokens: inTokens ?? (withinNodeId === undefined && params.allPages) },
+            LONG_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS,
+            signal,
+          ),
         ),
       ),
   );
@@ -141,7 +182,7 @@ export function registerSystemTools({ server, bridge, guarded }: ToolContext): v
         "Turn layers into a component, combine several into one component set with variants, and connect text, boolean and instance-swap properties to layers by name. With componentId, add variants or properties to an existing one.",
         "Build each variant first with build_design (type component or frame), with the same layer names in all of them.",
         'Example: {"name":"Button","variants":[{"nodeId":"1:2","props":{"Kind":"Primary","State":"Default"}},{"nodeId":"1:5","props":{"Kind":"Primary","State":"Hover"}}],"properties":[{"name":"Label","type":"text","layer":"Label"},{"name":"Show icon","type":"boolean","layer":"Icon"}]}',
-        "A frame that becomes a component gets a new id; the result lists the new ids.",
+        "Converting a frame gives it a new ID. On failure automatic undo is skipped. If conversion started, inspect the reported IDs, layers and properties before retrying. The old IDs may no longer exist.",
       ].join("\n"),
       inputSchema: {
         name: z.string().optional().describe('Component name, e.g. "Button".'),
@@ -166,7 +207,7 @@ export function registerSystemTools({ server, bridge, guarded }: ToolContext): v
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    ({ variants, componentId, ...params }) =>
+    ({ variants, componentId, ...params }, { signal }) =>
       guarded(async () =>
         resultWithScreenshot(
           await bridge.request(
@@ -177,6 +218,7 @@ export function registerSystemTools({ server, bridge, guarded }: ToolContext): v
               variants: variants?.map((variant) => ({ ...variant, nodeId: normalizeNodeId(variant.nodeId) })),
             },
             BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS,
+            signal,
           ),
         ),
       ),

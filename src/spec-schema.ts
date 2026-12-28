@@ -46,6 +46,8 @@ const weight = z
   .union([z.number(), z.string()])
   .describe('100–900 (400 regular, 500 medium, 600 semibold, 700 bold) or a style name such as "Semi Bold".');
 
+const textCase = z.enum(["none", "upper", "lower", "title"]);
+
 const span = z.looseObject({
   text: z.string(),
   font: z.string().optional(),
@@ -54,6 +56,7 @@ const span = z.looseObject({
   size: z.number().optional(),
   color: paint.optional(),
   decoration: z.enum(["none", "underline", "strikethrough"]).optional(),
+  textCase: textCase.optional(),
 });
 
 /** Props shared by build_design specs and update_nodes. Which apply depends on the node type. */
@@ -81,7 +84,7 @@ const props = {
     .optional()
     .describe("Background: color, variable, style, image, or null for none. Top-level frames default to white, nested frames to none."),
   stroke: paint.optional().describe("Border color (inside, 1px unless strokeWeight)."),
-  strokeWeight: num.optional(),
+  strokeWeight: num.optional().describe("Border width. Svg icons: line weight at the final size, e.g. 1.5."),
   radius: z
     .union([num, z.array(num)])
     .optional()
@@ -135,10 +138,11 @@ const props = {
     .describe('Text: pixels (24), a multiplier up to 3 (1.5), "150%" or "auto".'),
   letterSpacing: z.union([z.number(), z.string()]).optional().describe('Text: pixels (0.5) or "-2%".'),
   decoration: z.enum(["none", "underline", "strikethrough"]).optional(),
+  textCase: textCase.optional(),
   textStyle: z
     .string()
     .optional()
-    .describe("Text: a text style by name, id or key. It sets font, size, line height and letter spacing, so leave those out."),
+    .describe("Text: a text style by name, id or key. It sets font, size, line height, letter spacing and case, so leave those out."),
 
   // instance
   variant: z

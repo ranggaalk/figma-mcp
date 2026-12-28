@@ -5,6 +5,7 @@ import type { CommandParams, UsageKind } from "../../src/protocol";
 import { fontsOfTextNode, loadFonts } from "./fonts";
 import { instanceAround, layerPath, pageNodeOf, searchRoots, walk } from "./layers";
 import { ensureAllPagesLoaded, findComponent, findStyle, findVariable, type ComponentLike, type StyleKind } from "./library";
+import { Run } from "./run";
 import { errorMessage, safe, type Json } from "./util";
 
 interface Usage {
@@ -121,6 +122,7 @@ export async function findUsages(params: CommandParams["find_usages"]): Promise<
   const out: Json = { target: describeTarget(params.kind, target) };
   if (params.kind === "variable") {
     usages = await variableUsages(target as Variable, await searchRoots(params.withinNodeId, params.allPages), params.insideInstances);
+    if (!params.insideInstances) out.note = "Instance descendants can contain local overrides. Check with insideInstances: true before removing a token.";
     const { variables, styles } = await tokensUsing(target as Variable);
     if (variables.length) out.aliasedBy = variables.map((v) => v.name);
     if (styles.length) out.usedByStyles = styles.map((s) => s.name);
@@ -222,7 +224,7 @@ function dependsOn(variable: Variable, target: Variable, all: Variable[], depth 
   });
 }
 
-async function replaceInTokens(from: Variable, to: Variable, dryRun: boolean): Promise<{ changed: string[]; skipped: Json[] }> {
+async function replaceInTokens(from: Variable, to: Variable, dryRun: boolean, beginWrite: () => void): Promise<{ changed: string[]; skipped: Json[] }> {
   const { variables, styles } = await tokensUsing(from);
   const all = await figma.variables.getLocalVariablesAsync();
   const changed: string[] = [];
@@ -234,6 +236,7 @@ async function replaceInTokens(from: Variable, to: Variable, dryRun: boolean): P
     }
     changed.push(variable.name);
     if (dryRun) continue;
+    beginWrite();
     for (const mode of Object.keys(variable.valuesByMode)) {
       if (isAlias(variable.valuesByMode[mode], from.id)) variable.setValueForMode(mode, figma.variables.createVariableAlias(to));
     }
@@ -241,6 +244,7 @@ async function replaceInTokens(from: Variable, to: Variable, dryRun: boolean): P
   for (const style of styles as any[]) {
     changed.push(style.name);
     if (dryRun) continue;
+    beginWrite();
     if (style.type === "PAINT") style.paints = rebindPaints(style.paints, from, to);
     else if (style.type === "EFFECT") style.effects = rebindEffects(style.effects, from, to);
     else {
@@ -262,13 +266,13 @@ async function replaceStyleOn(node: SceneNode, from: BaseStyle, to: BaseStyle, f
         const text = node as TextNode;
         for (const segment of text.getStyledTextSegments([field as "textStyleId" | "fillStyleId"]) as any[]) {
           if (segment[field] !== from.id) continue;
-          if (field === "textStyleId") await text.setRangeTextStyleIdAsync(segment.start, segment.end, to.id);
-          else await text.setRangeFillStyleIdAsync(segment.start, segment.end, to.id);
+          if (field === "textStyleId") await Run.write(text.setRangeTextStyleIdAsync(segment.start, segment.end, to.id));
+          else await Run.write(text.setRangeFillStyleIdAsync(segment.start, segment.end, to.id));
         }
-      } else if (field === "fillStyleId") await n.setFillStyleIdAsync(to.id);
-      else if (field === "strokeStyleId") await n.setStrokeStyleIdAsync(to.id);
-      else if (field === "textStyleId") await n.setTextStyleIdAsync(to.id);
-      else if (field === "effectStyleId") await n.setEffectStyleIdAsync(to.id);
+      } else if (field === "fillStyleId") await Run.write(n.setFillStyleIdAsync(to.id));
+      else if (field === "strokeStyleId") await Run.write(n.setStrokeStyleIdAsync(to.id));
+      else if (field === "textStyleId") await Run.write(n.setTextStyleIdAsync(to.id));
+      else if (field === "effectStyleId") await Run.write(n.setEffectStyleIdAsync(to.id));
       else failed.push(`${field}: not supported`);
     } catch (err) {
       failed.push(`${field}: ${errorMessage(err)}`);
@@ -313,15 +317,97 @@ async function swapInstance(instance: InstanceNode, to: ComponentLike): Promise<
   instance.setProperties(values);
 }
 
-/** Whether a layer shows what a library component says, which cannot be changed from this file. */
-async function followsLibrary(node: SceneNode): Promise<boolean> {
-  const instance = instanceAround(node) || (node.type === "INSTANCE" ? node : undefined);
-  if (!instance) return false;
-  const main = await instance.getMainComponentAsync();
-  return !main || main.remote;
+// NodeChangeProperty and boundVariables use different names for some fields.
+function overridden(node: SceneNode, field: string, direct: Set<string>): boolean {
+  if (direct.has(field)) return true;
+  if (field === "textRangeFills") return direct.has("fills");
+  if (field === "strokeTopWeight") return direct.has("stokeTopWeight"); // spelling in plugin-typings
+  return node.type === "TEXT" && ["fontFamily", "fontStyle", "fontWeight"].includes(field) && direct.has("fontName");
 }
 
-export async function replaceUsages(params: CommandParams["replace_usages"]): Promise<{ json: Json; touched: SceneNode[] }> {
+// A single instance may have thousands of matching descendants. Index its
+// direct evidence once, and discard the index before the next command.
+interface InstanceInfo {
+  main: ComponentNode;
+  fields: Map<string, Set<string>>;
+}
+type InstanceCache = Map<string, InstanceInfo | null>;
+
+async function instanceInfo(instance: InstanceNode, cache: InstanceCache): Promise<InstanceInfo | null> {
+  if (cache.has(instance.id)) return cache.get(instance.id)!;
+  const main = await instance.getMainComponentAsync().catch(() => null);
+  const fields = new Map<string, Set<string>>();
+  if (main) {
+    for (const item of safe(() => instance.overrides) ?? []) {
+      const keys = fields.get(item.id) ?? new Set<string>();
+      for (const key of item.overriddenFields) keys.add(key);
+      fields.set(item.id, keys);
+    }
+  }
+  const info = main && { main, fields };
+  cache.set(instance.id, info);
+  return info;
+}
+
+function definitions(main: ComponentNode): ComponentPropertyDefinitions {
+  return (main.parent?.type === "COMPONENT_SET" ? main.parent : main).componentPropertyDefinitions;
+}
+
+// "componentProperties" only proves that *some* property changed. Require
+// an exact typed binding that differs from its definition on the remote main.
+function propertyOverride(instance: InstanceNode, main: ComponentNode, name: string): boolean {
+  const prop = instance.componentProperties[name];
+  const binding = instance.boundVariables?.componentProperties?.[name];
+  const def = definitions(main)[name];
+  return !!binding && !!def && (prop?.type === "TEXT" || prop?.type === "BOOLEAN") &&
+    prop.type === def.type && def.boundVariables?.defaultValue?.id !== binding.id &&
+    (!prop.boundVariables?.value || prop.boundVariables.value.id === binding.id);
+}
+
+/** The override for a nested layer may be recorded on an enclosing instance. */
+async function editableOverride(usage: Usage, kind: UsageKind, previewMains: Set<string>, cache: InstanceCache): Promise<Usage | "inherited" | undefined> {
+  const { node } = usage;
+  const direct = new Set<string>();
+  let library = false;
+  let followsMain = false;
+  for (let up: BaseNode | null = kind === "component" ? node.parent : node; up; up = up.parent) {
+    if (up.type !== "INSTANCE") continue;
+    const info = await instanceInfo(up, cache);
+    if (!info) return undefined;
+    if (info.main.remote) library = true;
+    if (previewMains.has(info.main.id)) followsMain = true;
+    for (const key of info.fields.get(node.id) ?? []) direct.add(key);
+  }
+  if (!library && !followsMain) return usage;
+  if (kind === "component" && node.type === "INSTANCE") {
+    // Only swap a local icon when the enclosing library instance explicitly
+    // exposes this swap, and its current value differs from the default.
+    const owner = instanceAround(node);
+    const info = owner && cache.get(owner.id);
+    if (!owner || !info?.main.remote || instanceAround(owner) || !info.fields.get(owner.id)?.has("componentProperties")) return undefined;
+    const icon = await instanceInfo(node, cache);
+    if (!icon || icon.main.remote) return undefined;
+    const swapped = safe(() => {
+      const key = node.componentPropertyReferences?.mainComponent;
+      if (!key) return false;
+      const prop = owner.componentProperties[key];
+      const def = definitions(info.main)[key];
+      return prop?.type === "INSTANCE_SWAP" && prop.value === icon.main.id &&
+        def?.type === "INSTANCE_SWAP" && def.defaultValue !== prop.value;
+    });
+    return swapped ? usage : undefined;
+  }
+  const fields = usage.fields.filter((field) => {
+    if (overridden(node, field, direct)) return true;
+    if (!field.startsWith("componentProperties.") || !direct.has("componentProperties") || node.type !== "INSTANCE" || instanceAround(node)) return false;
+    const info = cache.get(node.id);
+    return info?.main.remote && safe(() => propertyOverride(node, info.main, field.slice("componentProperties.".length)));
+  });
+  if (library) return fields.length ? { node, fields } : undefined;
+  return fields.length ? usage : "inherited";
+}
+
+export async function replaceUsages(params: CommandParams["replace_usages"], beginWrite: () => void = () => {}): Promise<{ json: Json; touched: SceneNode[] }> {
   const { kind, dryRun } = params;
   const from = await resolveTarget(kind, params.from);
   const to = await resolveTarget(kind, params.to);
@@ -337,7 +423,7 @@ export async function replaceUsages(params: CommandParams["replace_usages"]): Pr
   const usagesNow = async (insideInstances: boolean): Promise<Usage[]> => {
     if (kind === "variable") {
       const found = await variableUsages(from as Variable, await searchRoots(params.withinNodeId, params.allPages), insideInstances);
-      return insideInstances ? found.filter(({ node }) => instanceAround(node)) : found;
+      return found.filter(({ node }) => !!instanceAround(node) === insideInstances);
     }
     const found = kind === "style" ? await styleUsages(from as BaseStyle, inScope) : await componentUsages(from as ComponentLike, inScope);
     return found.filter(({ node }) => !!instanceAround(node) === insideInstances);
@@ -360,6 +446,8 @@ export async function replaceUsages(params: CommandParams["replace_usages"]): Pr
       }
       let failed: string[] = [];
       if (!dryRun) {
+        // Keep a failed deadline or undo boundary outside the per-layer catch.
+        beginWrite();
         try {
           if (kind === "variable") failed = await replaceVariableOn(node, from as Variable, to as Variable, fields);
           else if (kind === "style") failed = await replaceStyleOn(node, from as BaseStyle, to as BaseStyle, fields);
@@ -381,16 +469,25 @@ export async function replaceUsages(params: CommandParams["replace_usages"]): Pr
   const follows = ({ node }: Usage) => kind !== "component" && node.type === "INSTANCE";
   await replaceIn((await usagesNow(false)).filter((usage) => !follows(usage)));
   let tokens: { changed: string[]; skipped: Json[] } | undefined;
-  if (kind === "variable" && params.inTokens) tokens = await replaceInTokens(from as Variable, to as Variable, dryRun);
+  if (kind === "variable" && params.inTokens) tokens = await replaceInTokens(from as Variable, to as Variable, dryRun, beginWrite);
   let fromLibrary = 0;
-  if (!dryRun) {
-    const overrides: Usage[] = [];
-    for (const usage of (await usagesNow(false)).filter(follows).concat(await usagesNow(true))) {
-      if (await followsLibrary(usage.node)) fromLibrary++;
-      else overrides.push(usage);
+  let possibleInherited = 0;
+  const previewMains = new Set<string>();
+  if (dryRun && kind !== "component") {
+    for (const item of touched) {
+      for (let up: BaseNode | null = item; up; up = up.parent) if (up.type === "COMPONENT") previewMains.add(up.id);
     }
-    await replaceIn(overrides);
   }
+  // Include instance overrides in previews too. replaceIn skips writes during a dry run.
+  const overrides: Usage[] = [];
+  const instances: InstanceCache = new Map();
+  for (const usage of (await usagesNow(false)).filter(follows).concat(await usagesNow(true))) {
+    const editable = await editableOverride(usage, kind, previewMains, instances);
+    if (editable === "inherited") possibleInherited++;
+    else if (editable) overrides.push(editable);
+    else fromLibrary++;
+  }
+  await replaceIn(overrides);
 
   const out: Json = {
     ...(dryRun ? { dryRun: true } : {}),
@@ -403,6 +500,10 @@ export async function replaceUsages(params: CommandParams["replace_usages"]): Pr
   if (tokens && tokens.changed.length) out.tokens = tokens.changed;
   if (tokens && tokens.skipped.length) out.tokensSkipped = tokens.skipped;
   if (skipped.length) out.skipped = skipped.slice(0, 50);
-  if (fromLibrary) out.fromLibrary = `${fromLibrary} use(s) are inside instances of library components; change those in the library file.`;
+  if (fromLibrary) out.fromLibrary = `${fromLibrary} use(s) skipped because their main component is unavailable or a library override could not be confirmed.`;
+  if (possibleInherited) {
+    out.possibleInherited = possibleInherited;
+    out.note = "The preview excludes instance uses that may inherit a main component change. Actual replacements may differ.";
+  }
   return { json: out, touched };
 }

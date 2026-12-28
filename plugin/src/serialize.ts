@@ -84,6 +84,12 @@ export function serializeVariableValue(value: any): unknown {
   return value;
 }
 
+/** "UPPER", "TITLE" and so on, or "mixed"; undefined for text that shows as typed. */
+export function serializeTextCase(textCase: TextNode["textCase"]): string | undefined {
+  if (textCase === figma.mixed) return "mixed";
+  return textCase === "ORIGINAL" ? undefined : textCase;
+}
+
 /** Component property definitions reduced to `{ name: { type, defaultValue, variantOptions } }`. */
 export function serializePropertyDefinitions(node: ComponentNode | ComponentSetNode): Json | undefined {
   // Throws on a variant inside a component set; the set itself carries the definitions.
@@ -186,6 +192,7 @@ export async function serializeNode(node: BaseNode, depth: number): Promise<Json
     out.lineHeight = orMixed(node.lineHeight);
     if (node.letterSpacing === figma.mixed) out.letterSpacing = "mixed";
     else if (node.letterSpacing.value !== 0) out.letterSpacing = node.letterSpacing;
+    out.textCase = serializeTextCase(node.textCase);
     out.textAlignHorizontal = node.textAlignHorizontal;
     out.textAutoResize = node.textAutoResize;
   }

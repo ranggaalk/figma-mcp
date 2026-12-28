@@ -109,7 +109,7 @@
 
         ws.onopen = () => {
           setConnected(true);
-          toPlugin({ type: "ws-open" });
+          toPlugin({ type: "ws-open", startPermits: true });
           reportVisibility();
         };
 
@@ -129,6 +129,7 @@
         ws.onclose = () => {
           if (socket !== ws) return;
           socket = null;
+          for (const id of inflight.keys()) toPlugin({ type: "cancel", id });
           inflight.clear();
           setConnected(false);
           setTimeout(connect, RETRY_MS);
@@ -141,7 +142,9 @@
         if (!message || message.type !== "to-server") return;
         const payload = message.payload;
         const request = payload && inflight.get(payload.id);
-        if (request) {
+        if (!request && payload?.type !== "hello") return;
+        // A start request is not a reply. Keep tracking it through disconnects.
+        if (request && payload.type !== "ready") {
           inflight.delete(payload.id);
           addLogEntry(request.command, payload.ok === true, Date.now() - request.started);
         }

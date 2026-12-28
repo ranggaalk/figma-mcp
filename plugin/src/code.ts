@@ -2,7 +2,11 @@
 // sandbox, which has the `figma` API but no network access. The UI iframe
 // (ui.html) owns the WebSocket and relays messages to and from this file.
 
-import { BUILD_TIMEOUT_MS, LONG_TIMEOUT_MS, PLUGIN_VERSION, type CommandMessage, type CommandName, type CommandParams } from "../../src/protocol";
+import {
+  BUILD_TIMEOUT_MS, isSafeRead, LONG_TIMEOUT_MS, PLUGIN_VERSION, PROTOCOL_VERSION, UPDATE_BOTH,
+  type CommandMessage, type CommandName, type CommandParams,
+} from "../../src/protocol";
+import { scriptEffects } from "../../src/script-effects";
 import { auditDesignSystem } from "./audit";
 import { buildDesign, describeCreated, updateNodes } from "./builder";
 import { getChanges, watchPage } from "./changes";
@@ -20,13 +24,14 @@ import { linkPrototype, prepareHandoff } from "./handoff";
 import { placeImage } from "./images";
 import { editLayers, targetNode } from "./layers";
 import { getComponents, libraryVariables, librarySnapshot } from "./library";
-import { ENDS_UNDO_STEP, runDiscarded, runMutation } from "./mutation";
+import { cancellationStatus, cancelMutation, commandFinished, permitStart, runMutation } from "./mutation";
 import { previewDesign } from "./preview";
-import { MAX_CHILDREN, serializeEffect, serializeNode, serializePaints, serializeVariableValue, summarize } from "./serialize";
+import { MAX_CHILDREN, serializeEffect, serializeNode, serializePaints, serializeTextCase, serializeVariableValue, summarize } from "./serialize";
 import { showInFigma } from "./show";
 import { defineTokens, getTokens } from "./tokens";
 import { replaceUsages, findUsages } from "./usages";
 import { clampDepth, errorMessage, requireNode, type Json } from "./util";
+import { callerView, editReceived, selectBuilt, viewRevision } from "./view";
 
 figma.showUI(__html__, { width: 300, height: 240, themeColors: true });
 
@@ -34,10 +39,19 @@ function toServer(payload: unknown): void {
   figma.ui.postMessage({ type: "to-server", payload });
 }
 
+// The same plugin can reconnect without writing an identifier into the document.
+// A new plugin run gets a new session, even if the file has the same name.
+const sessionId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+// An older ui.html treats 'ready' as the final reply and drops the real
+// result. Do not advertise editing support through that relay.
+let startPermits = false;
+
 function sendHello(): void {
   toServer({
     type: "hello",
     info: {
+      sessionId,
+      protocolVersion: startPermits ? PROTOCOL_VERSION : undefined,
       fileName: figma.root.name,
       pageName: figma.currentPage.name,
       editorType: figma.editorType,
@@ -54,18 +68,35 @@ watchPage(figma.currentPage);
 
 figma.ui.onmessage = async (msg: any) => {
   if (!msg || typeof msg !== "object") return;
-  if (msg.type === "ws-open") sendHello();
-  else if (msg.type === "visibility") setWindowHidden(msg.hidden === true);
-  else if (msg.type === "command") await handleCommand(msg as CommandMessage);
+  if (msg.type === "ws-open") {
+    startPermits = msg.startPermits === true;
+    sendHello();
+  } else if (msg.type === "visibility") setWindowHidden(msg.hidden === true);
+  else if (msg.type === "cancel" && typeof msg.id === "string") cancelMutation(msg.id);
+  else if (msg.type === "start" && typeof msg.id === "string") permitStart(msg.id, msg.budgetMs);
+  else if (msg.type === "command" && typeof msg.id === "string") await handleCommand(msg as CommandMessage);
 };
 
-type Handlers = { [K in CommandName]: (params: CommandParams[K]) => Promise<unknown> };
+type Handlers = { [K in CommandName]: (params: CommandParams[K], message: CommandMessage) => Promise<unknown> };
+
+const supportsCancellation = (msg: CommandMessage) => startPermits && msg.protocolVersion === PROTOCOL_VERSION && Number.isFinite(msg.budgetMs);
+
+function selectedTarget(nodeId: string | undefined, message: CommandMessage): string {
+  if (nodeId !== undefined && !nodeId.trim()) throw new Error("Pass a non-empty nodeId or omit it to use the selection.");
+  const id = nodeId ?? callerView(message.overlaps).selection();
+  if (!id) throw new Error("Nothing is selected in Figma. Pass a nodeId.");
+  return id;
+}
 
 const handlers: Handlers = {
-  get_status: async () => ({
+  get_status: async (_, message) => ({
     fileName: figma.root.name,
     editorType: figma.editorType,
     pluginVersion: PLUGIN_VERSION,
+    protocolVersion: PROTOCOL_VERSION,
+    // Older servers cannot detect a protocol mismatch from the plugin hello.
+    ...(supportsCancellation(message) ? {} : { warning: startPermits ? UPDATE_BOTH : UPDATE_BOTH + " Include the matching plugin ui.html." }),
+    ...cancellationStatus(),
     // export_node only works while this is true.
     figmaWindowVisible: !isWindowHidden(),
     currentPage: { id: figma.currentPage.id, name: figma.currentPage.name },
@@ -107,12 +138,18 @@ const handlers: Handlers = {
   export_asset: exportAsset,
   get_changes: getChanges,
   // Moves the user's view and selection, not the document, so there is nothing to undo.
-  show_in_figma: showInFigma,
+  show_in_figma: (params, message) => runMutation(message, () => showInFigma(params), undefined, { viewOnly: true }),
 
   // Commands that change the document go through runMutation: one at a time,
-  // one undo step each, rolled back on failure.
-  execute_code: async (params) => {
-    const outcome = await runMutation(() => executeCode(params), params.timeoutMs, { endsUndoStep: ENDS_UNDO_STEP.test(params.compiled) });
+  // group changes for undo and attempt rollback on failure.
+  execute_code: async (params, message) => {
+    const effects = scriptEffects(params.compiled);
+    const outcome = await runMutation(message, () => executeCode(params), params.timeoutMs, {
+      skipUndo: effects.splitUndo,
+      usesSelection: effects.selection,
+      usesPage: effects.page,
+      readsOnly: !effects.writes,
+    });
     if (params.screenshot) {
       const node = findNodeIn(outcome.raw) || figma.currentPage.selection[0];
       outcome.json.screenshot = await screenshotOf(node && topLevelOf(node));
@@ -120,16 +157,14 @@ const handlers: Handlers = {
     return outcome.json;
   },
 
-  save_checkpoint: (params) => runMutation(() => saveCheckpoint(params), 60000),
+  save_checkpoint: (params, message) => runMutation(message, () => saveCheckpoint(params), 60000, { skipUndo: true }),
 
-  build_design: async (params) => {
-    const built = await runMutation(async () => {
-      const result = await buildDesign(params);
-      // Show new top-level designs to the user.
-      if (result.root.parent === figma.currentPage) {
-        figma.currentPage.selection = [result.root];
-        figma.viewport.scrollAndZoomIntoView([result.root]);
-      }
+  build_design: async (params, message) => {
+    const parentId = params.parentId ?? callerView(message.overlaps).page();
+    const view = viewRevision();
+    const built = await runMutation(message, async (begin) => {
+      const result = await buildDesign({ ...params, parentId }, begin);
+      if (selectBuilt(result.root, view)) figma.viewport.scrollAndZoomIntoView([result.root]);
       return result;
     }, BUILD_TIMEOUT_MS);
     const out: Json = { root: summarize(built.root), ...describeCreated(built) };
@@ -139,8 +174,8 @@ const handlers: Handlers = {
     return out;
   },
 
-  update_nodes: async (params) => {
-    const nodes = await runMutation(() => updateNodes(params.updates), BUILD_TIMEOUT_MS);
+  update_nodes: async (params, message) => {
+    const nodes = await runMutation(message, (begin) => updateNodes(params.updates, undefined, begin), BUILD_TIMEOUT_MS);
     const out: Json = { updated: nodes.map(summarize) };
     const problems = await quickCheck(nodes.map(topLevelOf));
     if (problems) out.check = problems;
@@ -148,43 +183,67 @@ const handlers: Handlers = {
     return out;
   },
 
-  place_image: async (params) => {
-    const placed = await runMutation(() => placeImage(params), BUILD_TIMEOUT_MS);
+  place_image: async (params, message) => {
+    const parentId = params.parentId ?? (params.nodeId === undefined ? callerView(message.overlaps).page() : undefined);
+    const placed = await runMutation(message, (begin) => placeImage({ ...params, parentId }, begin), BUILD_TIMEOUT_MS);
     if (params.screenshot) placed.json.screenshot = await screenshotOf(topLevelOf(placed.node));
     return placed.json;
   },
 
-  define_tokens: async (params) => (params.dryRun ? defineTokens(params) : runMutation(() => defineTokens(params), BUILD_TIMEOUT_MS)),
+  define_tokens: async (params, message) => (params.dryRun ? defineTokens(params) : runMutation(message, (begin) => defineTokens(params, begin), BUILD_TIMEOUT_MS)),
 
-  replace_usages: async (params) => {
+  replace_usages: async (params, message) => {
+    // Pin an implicit page before queuing, including subsequent instance passes.
+    if (!params.allPages && !params.withinNodeId) params = { ...params, withinNodeId: callerView(message.overlaps).page() };
     if (params.dryRun) return (await replaceUsages(params)).json;
-    return finish(await runMutation(() => replaceUsages(params), LONG_TIMEOUT_MS), params.screenshot, false);
+    return finish(await runMutation(message, (begin) => replaceUsages(params, begin), LONG_TIMEOUT_MS), params.screenshot, false);
   },
 
-  create_component_set: async (params) => {
-    const { json, node } = await runMutation(() => createComponentSet(params), BUILD_TIMEOUT_MS, { endsUndoStep: true });
-    return finish({ json, touched: [node] }, params.screenshot);
+  create_component_set: async (params, message) => {
+    const componentIds: string[] = [];
+    const { json, node } = await runMutation(message, (begin) => createComponentSet(params, componentIds, begin), BUILD_TIMEOUT_MS, {
+      skipUndo: true, componentIds,
+    });
+    try {
+      return await finish({ json, touched: [node] }, params.screenshot);
+    } catch (err) {
+      throw new Error(`Component changes committed before result inspection failed. Check ${node.id} and the reported IDs before retrying. ${componentIds.join(", ")}\n${errorMessage(err)}`);
+    }
   },
 
-  edit_layers: async (params) => finish(await runMutation(() => editLayers(params), BUILD_TIMEOUT_MS), params.screenshot),
+  edit_layers: async (params, message) => finish(await runMutation(message, (begin) => editLayers(params, begin), BUILD_TIMEOUT_MS), params.screenshot),
 
-  fix_design: async (params) => {
+  fix_design: async (params, message) => {
+    params = { ...params, nodeId: selectedTarget(params.nodeId, message) };
     if (params.dryRun) return (await fixDesign(params)).json;
-    const { json, root } = await runMutation(() => fixDesign(params), LONG_TIMEOUT_MS);
+    const { json, root } = await runMutation(message, (begin) => fixDesign(params, begin), LONG_TIMEOUT_MS);
     json.remaining = (await checkDesign(root, 1, "info", { stale: false })).summary;
     if (params.screenshot) json.screenshot = await screenshotOf(topLevelOf(root));
     return json;
   },
 
-  preview_design: (params) => runDiscarded(() => previewDesign(params), LONG_TIMEOUT_MS),
+  preview_design: (params, message) => {
+    const page = figma.currentPage;
+    const nodeId = selectedTarget(params.nodeId, message);
+    const preview = {};
+    return runMutation(message, () => previewDesign({ ...params, nodeId }, page, preview), LONG_TIMEOUT_MS, { preview });
+  },
 
-  fill_from_data: async (params) => finish(await runMutation(() => fillFromData(params), LONG_TIMEOUT_MS), params.screenshot),
+  fill_from_data: async (params, message) => finish(await runMutation(message, (begin) => fillFromData(params, begin), LONG_TIMEOUT_MS), params.screenshot),
 
-  apply_copy: async (params) => finish(await runMutation(() => applyCopy(params), LONG_TIMEOUT_MS), params.screenshot),
+  apply_copy: async (params, message) => {
+    const { selection } = callerView(message.overlaps);
+    return finish(await runMutation(message, (begin) => applyCopy(params, selection, begin), LONG_TIMEOUT_MS), params.screenshot);
+  },
 
-  prepare_handoff: async (params) => (await runMutation(() => prepareHandoff(params), BUILD_TIMEOUT_MS, { endsUndoStep: params.status !== undefined })).json,
+  prepare_handoff: async (params, message) => {
+    if (params.nodeId !== undefined || params.status !== undefined || params.links?.some((link) => link.nodeId === undefined)) {
+      params = { ...params, nodeId: selectedTarget(params.nodeId, message) };
+    }
+    return (await runMutation(message, () => prepareHandoff(params), BUILD_TIMEOUT_MS, { skipUndo: true })).json;
+  },
 
-  link_prototype: (params) => runMutation(() => linkPrototype(params), BUILD_TIMEOUT_MS),
+  link_prototype: (params, message) => runMutation(message, (begin) => linkPrototype(params, begin), BUILD_TIMEOUT_MS),
 };
 
 /** What every changing command reports afterwards: new layout problems, and a screenshot if asked for. */
@@ -213,11 +272,18 @@ async function handleCommand(msg: CommandMessage): Promise<void> {
     if (!Object.prototype.hasOwnProperty.call(handlers, msg.command)) {
       throw new Error(`Unknown command: ${msg.command}`);
     }
-    const handler = handlers[msg.command as CommandName] as (params: unknown) => Promise<unknown>;
-    const result = await handler(msg.params || {});
+    if (msg.budgetMs !== undefined && !Number.isFinite(msg.budgetMs)) throw new Error("Invalid command time budget.");
+    if (!supportsCancellation(msg) && !isSafeRead(msg.command, msg.params)) {
+      throw new Error(UPDATE_BOTH);
+    }
+    if (!isSafeRead(msg.command, msg.params)) editReceived(msg.id, msg.command);
+    const handler = handlers[msg.command as CommandName] as (params: unknown, message: CommandMessage) => Promise<unknown>;
+    const result = await handler(msg.params || {}, msg);
     toServer({ id: msg.id, ok: true, result });
   } catch (err) {
     toServer({ id: msg.id, ok: false, error: errorMessage(err) });
+  } finally {
+    commandFinished(msg.id);
   }
 }
 
@@ -235,6 +301,7 @@ async function getStyles(params: CommandParams["get_styles"]): Promise<Json> {
       fontSize: style.fontSize,
       lineHeight: style.lineHeight,
       letterSpacing: style.letterSpacing.value !== 0 ? style.letterSpacing : undefined,
+      textCase: serializeTextCase(style.textCase),
     })),
     effectStyles: effectStyles.map((style) => ({
       id: style.id,

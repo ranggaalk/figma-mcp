@@ -1,12 +1,12 @@
 // preview_design: how a screen holds up at other widths, in other modes and with
-// longer text. Works on copies that are gone again when the call ends.
+// longer text. Remove the copies explicitly without walking undo history.
 
 import type { CommandParams, PreviewResult } from "../../src/protocol";
 import { freeSpot } from "./builder";
 import { checkDesign, type Issue } from "./checks";
 import { exportNode, HIDDEN_WINDOW_HELP, isWindowHidden } from "./export";
 import { fontsOfTextNode, loadFonts } from "./fonts";
-import { targetNode, walk } from "./layers";
+import { layerPath, targetNode, walk } from "./layers";
 import { errorMessage, round, safe, type Json } from "./util";
 
 interface Variant {
@@ -59,18 +59,19 @@ async function lengthenTexts(root: SceneNode, factor: number): Promise<number> {
   return skipped;
 }
 
+/** Rule and path of every layer with this problem; layers that share one are listed once. */
+async function keysOf(issue: Issue, root: SceneNode): Promise<string[]> {
+  const also = await Promise.all((issue.alsoNodeIds || []).map((id) => figma.getNodeByIdAsync(id)));
+  return [issue.path, ...also.filter((node) => !!node).map((node) => layerPath(node as SceneNode, root))].map((path) => `${issue.rule}|${path}`);
+}
+
 /** Problems this copy has and the original does not, compared by rule and layer path. */
-function newIssues(issues: Issue[], baseline: Issue[]): Issue[] {
+async function newIssues(issues: Issue[], copy: SceneNode, known: string[]): Promise<Issue[]> {
   const left: Record<string, number> = {};
-  const key = (issue: Issue) => `${issue.rule}|${issue.path}`;
-  for (const issue of baseline) left[key(issue)] = (left[key(issue)] || 0) + 1;
-  return issues.filter((issue) => {
-    if (left[key(issue)] > 0) {
-      left[key(issue)]--;
-      return false;
-    }
-    return true;
-  });
+  for (const key of known) left[key] = (left[key] || 0) + 1;
+  const fresh: Issue[] = [];
+  for (const issue of issues) if ((await keysOf(issue, copy)).filter((key) => !(left[key]-- > 0)).length) fresh.push(issue);
+  return fresh;
 }
 
 function variantsFor(params: CommandParams["preview_design"], source: SceneNode): Variant[] {
@@ -98,8 +99,27 @@ function variantsFor(params: CommandParams["preview_design"], source: SceneNode)
 
 const MAX_VARIANTS = 8;
 
-/** Runs inside runDiscarded: nothing made here stays in the file. */
-export async function previewDesign(params: CommandParams["preview_design"]): Promise<PreviewResult> {
+// Do not remove a clone if a user has moved it or added layers to it
+// during rendering. Never retry a native remove that may have partly run.
+function cleanupFor(copy: SceneNode, page: PageNode): () => void {
+  const ids = new Set<string>();
+  walk(copy, (node) => { ids.add(node.id); });
+  const id = copy.id;
+  let attempted = false;
+  return () => {
+    if (copy.removed) return;
+    if (attempted) throw new Error(`Check preview copy ${id}.`);
+    if (copy.parent?.id !== page.id) throw new Error(`Preview copy ${id} was moved.`);
+    walk(copy, (node) => {
+      if (!ids.has(node.id)) throw new Error(`Preview copy ${id} contains a new layer ${node.id}.`);
+    });
+    attempted = true;
+    copy.remove();
+    if (!copy.removed) throw new Error(`Could not remove the preview copy ${id}.`);
+  };
+}
+
+export async function previewDesign(params: CommandParams["preview_design"], page: PageNode, pending: { cleanup?: () => void }): Promise<PreviewResult> {
   const source = await targetNode(params.nodeId, "a frame");
   const variants = variantsFor(params, source);
   if (!variants.length) throw new Error(`Nothing to try out: give widths other than the frame's own ${round(source.width)} px, modes, or longText.`);
@@ -108,15 +128,20 @@ export async function previewDesign(params: CommandParams["preview_design"]): Pr
   for (const { mode } of variants) if (mode) settings[mode] = await modesNamed(mode);
 
   const baseline = (await checkDesign(source, 200, "warning", { stale: false, resolve: true })).issues;
+  const known: string[] = [];
+  for (const issue of baseline) known.push(...(await keysOf(issue, source)));
   const inherited = safe(() => source.resolvedVariableModes) || {};
   const heightHugs = safe(() => (source as FrameNode).layoutSizingVertical) === "HUG";
   const hidden = isWindowHidden();
 
   const previews: PreviewResult["previews"] = [];
   for (const variant of variants) {
-    const spot = freeSpot(figma.currentPage);
+    const spot = freeSpot(page);
     const copy = source.clone() as FrameNode;
-    figma.currentPage.appendChild(copy);
+    // If reading the initial tree itself fails, ownership is uncertain.
+    pending.cleanup = () => { throw new Error(`Check preview copy ${copy.id}.`); };
+    pending.cleanup = cleanupFor(copy, page);
+    page.appendChild(copy);
     copy.x = spot.x;
     copy.y = spot.y;
     const wanted: Record<string, string> = { ...inherited };
@@ -134,7 +159,7 @@ export async function previewDesign(params: CommandParams["preview_design"]): Pr
     const unchanged = variant.longText ? await lengthenTexts(copy, variant.longText) : 0;
 
     const { issues } = await checkDesign(copy, 200, "warning", { stale: false, resolve: true });
-    const fresh = newIssues(issues, baseline);
+    const fresh = await newIssues(issues, copy, known);
     const item: Json = {
       label: variant.label,
       width: round(copy.width),
@@ -155,7 +180,8 @@ export async function previewDesign(params: CommandParams["preview_design"]): Pr
       }
     }
     previews.push({ info: item, image });
-    copy.remove();
+    pending.cleanup();
+    pending.cleanup = undefined;
   }
   return {
     source: { id: source.id, name: source.name, width: round(source.width), height: round(source.height), problems: baseline.length },

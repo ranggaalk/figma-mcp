@@ -6,7 +6,7 @@
 import type { CommandParams } from "../../src/protocol";
 import { isItalicStyle, loadFonts, resolveFont, weightOfStyle, checkWeight } from "./fonts";
 import { parseColor, shadowEffect, solid, SHADOW_KEYS, type RGBAColor, type ShadowSpec } from "./paint";
-import { serializeEffect, serializePaints } from "./serialize";
+import { serializeEffect, serializePaints, serializeTextCase } from "./serialize";
 import { colorToHex, errorMessage, similarNames, type Json } from "./util";
 import { boolean, checkKeys, fail, isObject, letterSpacing, lineHeight, number, string } from "./validate";
 
@@ -390,10 +390,9 @@ async function applyTextStyles(specs: unknown, dryRun: boolean): Promise<Report>
     if (item.font) fonts.push(item.font);
     if (item.style) fonts.push(item.style.fontName);
   }
-  if (!dryRun) {
-    if (items.some((item) => !item.style)) fonts.push({ family: "Inter", style: "Regular" });
-    await loadFonts(fonts);
-  }
+  // In a dry run too: a font that cannot be loaded has to show up before the first write.
+  if (items.some((item) => !item.style)) fonts.push({ family: "Inter", style: "Regular" });
+  await loadFonts(fonts);
 
   const sameUnit = (a: any, b: any) => a.unit === b.unit && (a.value === undefined || near(a.value, b.value, 0.01));
   for (const item of items) {
@@ -479,14 +478,30 @@ async function applyEffectStyles(specs: unknown, dryRun: boolean): Promise<Repor
   return report;
 }
 
-export async function defineTokens(params: CommandParams["define_tokens"]): Promise<Json> {
+/**
+ * Goes through the whole spec without writing first. Styles are applied after
+ * variables, so a mistake in one would otherwise only show once those changed.
+ */
+export async function defineTokens(params: CommandParams["define_tokens"], beginWrite: () => void = () => {}): Promise<Json> {
+  const plan = await applyTokens(params, true);
+  if (params.dryRun) return plan;
+  const reports = [...(plan.collections as unknown[]), plan.textStyles, plan.paintStyles, plan.effectStyles]
+    .filter(Boolean) as Array<Report & { status?: string; modesToAdd?: string[] }>;
+  if (!reports.some((report) => report.status === "created" || report.modesToAdd || report.created.length || report.updated.length)) {
+    delete plan.dryRun;
+    return plan;
+  }
+  beginWrite();
+  return applyTokens(params, false);
+}
+
+async function applyTokens(params: CommandParams["define_tokens"], dryRun: boolean): Promise<Json> {
   const collections = await figma.variables.getLocalVariableCollectionsAsync();
   const variables = await figma.variables.getLocalVariablesAsync();
   const plans = planCollections(params.collections, collections, variables);
   const references = new References(plans, variables, collections);
   for (const plan of plans) for (const variable of plan.variables) references.typeOf(variable);
 
-  const dryRun = params.dryRun === true;
   const out: Json = dryRun ? { dryRun: true } : {};
   Object.assign(out, await applyCollections(plans, references, dryRun));
   if (params.textStyles !== undefined) out.textStyles = await applyTextStyles(params.textStyles, dryRun);
@@ -558,6 +573,7 @@ export async function getTokens(): Promise<Json> {
     size: style.fontSize,
     lineHeight: style.lineHeight,
     letterSpacing: style.letterSpacing,
+    textCase: serializeTextCase(style.textCase),
   }));
   const effectStyles = (await figma.getLocalEffectStylesAsync()).map((style) => ({
     name: style.name,

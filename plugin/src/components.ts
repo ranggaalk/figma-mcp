@@ -19,7 +19,9 @@ const GAP = 16;
 const friendly = (name: string) => (name.lastIndexOf("#") > 0 ? name.slice(0, name.lastIndexOf("#")) : name);
 const variantName = (props: Record<string, string>) => Object.keys(props).map((key) => `${key}=${props[key]}`).join(", ");
 
-async function toComponent(nodeId: string, path: string): Promise<ComponentNode> {
+type Source = ComponentNode | FrameNode | GroupNode;
+
+async function componentSource(nodeId: string, path: string): Promise<Source> {
   const node = await figma.getNodeByIdAsync(nodeId);
   if (!node) fail(path, `no node with id "${nodeId}" exists in this file`);
   if (instanceAround(node)) fail(path, "is inside an instance, so it cannot become a component");
@@ -30,7 +32,14 @@ async function toComponent(nodeId: string, path: string): Promise<ComponentNode>
   if (node.type !== "FRAME" && node.type !== "GROUP") {
     fail(path, `a ${node.type} cannot become a component; use a frame, a group or a component` + (node.type === "INSTANCE" ? " (or place the instance in a frame)" : ""));
   }
-  return figma.createComponentFromNode(node);
+  return node;
+}
+
+function toComponent(node: Source, ids: string[]): ComponentNode {
+  const original = node.id;
+  const component = node.type === "COMPONENT" ? node : figma.createComponentFromNode(node);
+  ids.push(original === component.id ? original : `${original} -> ${component.id}`);
+  return component;
 }
 
 /** Variants need the same property names everywhere and a different combination each. */
@@ -84,7 +93,7 @@ function arrange(set: ComponentSetNode): void {
   set.layoutSizingVertical = "HUG";
 }
 
-function layersFor(component: ComponentNode, property: Property): SceneNode[] {
+function layersFor(component: Source, property: Property): SceneNode[] {
   return component.findAll((node) => {
     if (node.name !== property.layer) return false;
     if (property.type === "text" && node.type !== "TEXT") return false;
@@ -95,8 +104,7 @@ function layersFor(component: ComponentNode, property: Property): SceneNode[] {
   });
 }
 
-async function addProperty(owner: ComponentLike, property: Property, path: string): Promise<Json> {
-  const variants = owner.type === "COMPONENT_SET" ? (owner.children as ComponentNode[]) : [owner];
+function propertyTargets(variants: Source[], property: Property, path: string) {
   const found = variants.map((variant) => ({ variant, layers: layersFor(variant, property) }));
   const first = found.map((entry) => entry.layers[0]).filter(Boolean)[0];
   if (!first) {
@@ -105,16 +113,23 @@ async function addProperty(owner: ComponentLike, property: Property, path: strin
     for (const node of variants[0].findAll((n) => (property.type === "text" ? n.type === "TEXT" : property.type === "swap" ? n.type === "INSTANCE" : true))) {
       if (names.indexOf(node.name) === -1 && names.length < 20) names.push(node.name);
     }
-    fail(`${path}.layer`, `no ${kind} named "${property.layer}" in ${variants.length > 1 ? "any variant" : `"${owner.name}"`}; there are: ${names.join(", ") || "none"}`);
+    fail(`${path}.layer`, `no ${kind} named "${property.layer}" in ${variants.length > 1 ? "any variant" : `"${variants[0].name}"`}; there are: ${names.join(", ") || "none"}`);
   }
+  return { found, first };
+}
 
+async function prepareProperty(variants: Source[], property: Property, path: string) {
+  const { found, first } = propertyTargets(variants, property, path);
+  const fonts: FontName[] = [];
+  for (const { layers } of found) {
+    for (const layer of layers) if (layer.type === "TEXT") fonts.push(...fontsOfTextNode(layer));
+  }
+  if (fonts.length) await loadFonts(fonts);
   let value: string | boolean;
   let preferred: InstanceSwapPreferredValue[] | undefined;
   if (property.type === "text") value = property.default !== undefined ? String(property.default) : (first as TextNode).characters;
   else if (property.type === "boolean") value = property.default !== undefined ? property.default === true || property.default === "true" : first.visible;
   else {
-    const main = await (first as InstanceNode).getMainComponentAsync();
-    value = main ? main.id : "";
     const component = async (ref: string, at: string) => {
       try {
         return await findComponent(ref);
@@ -123,8 +138,13 @@ async function addProperty(owner: ComponentLike, property: Property, path: strin
       }
     };
     if (property.default !== undefined) {
+      if (typeof property.default !== "string") fail(`${path}.default`, "expected a component name, id or key");
       const chosen = await component(String(property.default), `${path}.default`);
       value = chosen.type === "COMPONENT_SET" ? chosen.defaultVariant.id : chosen.id;
+    } else {
+      const main = await (first as InstanceNode).getMainComponentAsync();
+      if (!main) fail(`${path}.default`, "the instance has no main component. Specify a swap default");
+      value = main.id;
     }
     if (property.options) {
       preferred = [];
@@ -135,6 +155,15 @@ async function addProperty(owner: ComponentLike, property: Property, path: strin
     }
   }
 
+  return { property, path, value, preferred };
+}
+
+// Binding happens synchronously after conversion. Figma may have returned
+// new node objects, so look up the layers again on the actual components.
+function addProperty(owner: ComponentLike, plan: Awaited<ReturnType<typeof prepareProperty>>): Json {
+  const { property, path, value, preferred } = plan;
+  const variants = owner.type === "COMPONENT_SET" ? (owner.children as ComponentNode[]) : [owner];
+  const { found } = propertyTargets(variants, property, path);
   const definitions = owner.componentPropertyDefinitions;
   const existing = Object.keys(definitions).filter((name) => friendly(name) === property.name)[0];
   if (existing && definitions[existing].type !== TYPES[property.type]) {
@@ -145,7 +174,6 @@ async function addProperty(owner: ComponentLike, property: Property, path: strin
   for (const { variant, layers } of found) {
     if (!layers.length) missing.push(variant.name);
     for (const layer of layers) {
-      if (layer.type === "TEXT") await loadFonts(fontsOfTextNode(layer));
       // Assigning replaces the whole object, so keep the bindings that are there.
       layer.componentPropertyReferences = { ...(layer.componentPropertyReferences || {}), [FIELDS[property.type]]: fullName };
     }
@@ -156,7 +184,7 @@ async function addProperty(owner: ComponentLike, property: Property, path: strin
   return out;
 }
 
-export async function createComponentSet(params: Params): Promise<{ json: Json; node: ComponentLike }> {
+export async function createComponentSet(params: Params, ids: string[], beginWrite: () => void): Promise<{ json: Json; node: ComponentLike }> {
   let owner: ComponentLike | undefined;
   if (params.componentId) {
     try {
@@ -170,18 +198,51 @@ export async function createComponentSet(params: Params): Promise<{ json: Json; 
   const variants = params.variants || [];
   if (!owner && !variants.length) fail("variants", "list the layers to combine, or pass componentId to add properties to an existing component");
 
+  // Validate all sources and property layers before converting any frame.
+  // Adding a property can close a step that we cannot safely rewind.
+  const single = variants.length === 1 && !owner && !variants[0].props;
+  const existing = owner?.type === "COMPONENT_SET" ? owner.children as ComponentNode[] : [];
+  if (variants.length && !single) {
+    if (owner && owner.type === "COMPONENT") fail("componentId", `"${owner.name}" is a single component; list it in variants, with its props, to make a set`);
+    checkVariants(variants, existing);
+  }
+  const sources: Source[] = [];
+  for (let i = 0; i < variants.length; i++) {
+    if (sources.some((node) => node.id === variants[i].nodeId)) fail(`variants[${i}].nodeId`, "duplicate variant layer");
+    sources.push(await componentSource(variants[i].nodeId, `variants[${i}].nodeId`));
+  }
+  const planned = owner?.type === "COMPONENT" ? [owner] : [...existing, ...sources];
+  const types = new Map<string, string>();
+  const target = owner ?? (single && sources[0].type === "COMPONENT" ? sources[0] : undefined);
+  const definitions = target?.componentPropertyDefinitions;
+  if (definitions) {
+    for (const name of Object.keys(definitions)) types.set(friendly(name), definitions[name].type);
+  }
+  for (const name of Object.keys(variants[0]?.props || existing[0]?.variantProperties || {})) types.set(name, "VARIANT");
+  const requested = params.properties || [];
+  for (let i = 0; i < requested.length; i++) {
+    const { name, type } = requested[i];
+    const previous = types.get(name);
+    if (!name.trim()) fail(`properties[${i}].name`, "must not be blank");
+    if (previous && previous !== TYPES[type]) fail(`properties[${i}].name`, `"${name}" already exists as a ${previous.toLowerCase()} property`);
+    types.set(name, TYPES[type]);
+  }
+  const plans = [];
+  for (let i = 0; i < requested.length; i++) {
+    plans.push(await prepareProperty(planned, requested[i], `properties[${i}]`));
+  }
+
+  beginWrite();
   let isNew = false;
-  if (variants.length === 1 && !owner && !variants[0].props) {
-    owner = await toComponent(variants[0].nodeId, "variants[0].nodeId");
+  if (single) {
+    owner = toComponent(sources[0], ids);
     isNew = true;
   } else if (variants.length) {
-    if (owner && owner.type === "COMPONENT") fail("componentId", `"${owner.name}" is a single component; list it in variants, with its props, to make a set`);
-    checkVariants(variants, owner ? ((owner as ComponentSetNode).children as ComponentNode[]) : []);
     // The order of the existing properties decides the order in the name.
     const order = owner ? Object.keys(((owner as ComponentSetNode).children[0] as ComponentNode).variantProperties || {}) : Object.keys(variants[0].props || {});
     const components: ComponentNode[] = [];
     for (let i = 0; i < variants.length; i++) {
-      const component = await toComponent(variants[i].nodeId, `variants[${i}].nodeId`);
+      const component = toComponent(sources[i], ids);
       const props = variants[i].props as Record<string, string>;
       const sorted: Record<string, string> = {};
       for (const key of order) sorted[key] = props[key];
@@ -194,6 +255,7 @@ export async function createComponentSet(params: Params): Promise<{ json: Json; 
       const parent = components[0].parent as BaseNode & ChildrenMixin;
       const spot = parent.type === "PAGE" ? undefined : safe(() => (parent as FrameNode).layoutMode) === "NONE" ? { x: components[0].x, y: components[0].y } : undefined;
       owner = figma.combineAsVariants(components, parent);
+      ids.push(`set ${owner.id}`);
       isNew = true;
       if (spot) Object.assign(owner, spot);
     }
@@ -204,10 +266,7 @@ export async function createComponentSet(params: Params): Promise<{ json: Json; 
   else if (isNew && component.type === "COMPONENT_SET") component.name = "Component";
   if (params.description !== undefined) component.description = params.description;
 
-  const properties: Json[] = [];
-  for (let i = 0; i < (params.properties || []).length; i++) {
-    properties.push(await addProperty(component, (params.properties as Property[])[i], `properties[${i}]`));
-  }
+  const properties = plans.map((plan) => addProperty(component, plan));
   // A set made from layers scattered over the page can end up on top of others.
   if (isNew && component.parent && component.parent.type === "PAGE" && overlaps(component)) {
     const page = component.parent as PageNode;

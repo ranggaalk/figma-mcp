@@ -28,10 +28,10 @@
 
 - **It works in your file.** The agent builds auto-layout frames, text, components and variables that you can edit like your own.
 - **It uses your design system.** Colors, spacing, text styles and components are bound by name, and new tokens can have Light and Dark values.
-- **It checks its own work.** `check_design` finds clipped text, low contrast, small touch targets and colors that bypass your tokens. `preview_design` tries other widths, Dark mode and longer text on a temporary copy.
-- **It is safe to try.** Nearly every call is one undo step, and a call that fails is rolled back completely.
+- **It checks its own work.** `check_design` finds clipped text, low contrast, small touch targets, colors and spacing that bypass your tokens, and the small faults that make a screen look generic, such as rows just off the line or corners that do not fit. `preview_design` tries other widths, Dark mode and longer text on a temporary copy.
+- **Inspect interrupted edits.** The bridge groups edits for undo where possible. A failed call can leave partial changes.
 - **It ends in code.** Tokens become CSS, a Tailwind v4 theme or JSON, and layers become SVG, PNG, JPG or PDF files in your project.
-- **It brings design knowledge.** Four built-in skills cover design direction, design systems, accessibility and UX writing.
+- **It brings design knowledge.** Six built-in skills cover what to design, how to build it in Figma, polishing a finished screen, design systems, accessibility and UX writing.
 
 ## Quick start
 
@@ -119,26 +119,26 @@ You never have to write one yourself; your agent does. In a file with a design s
 
 ## Tools
 
-36 tools, in seven groups. The [reference](docs/reference.md#tools) says what each one does.
+37 tools, in seven groups. The [reference](docs/reference.md#tools) says what each one does.
 
 | Group | Tools |
 | --- | --- |
 | **Read** | `get_status` `get_document_info` `get_selection` `get_node` `find_nodes` `get_changes` |
-| **Design system** | `get_styles` `define_tokens` `get_components` `create_component_set` `find_usages` `replace_usages` `audit_design_system` `list_fonts` `find_icons` `save_library_catalog` |
+| **Design system** | `get_styles` `make_palette` `define_tokens` `get_components` `create_component_set` `find_usages` `replace_usages` `audit_design_system` `list_fonts` `find_icons` `save_library_catalog` |
 | **Design** | `build_design` `update_nodes` `edit_layers` `fill_from_data` `sync_copy` `place_image` `link_prototype` `execute_code` |
 | **Check** | `check_design` `fix_design` `preview_design` `export_node` |
 | **To code** | `get_code_context` `export_tokens` `export_assets` `prepare_handoff` |
 | **Work together** | `show_in_figma` `select_file` `save_checkpoint` |
 | **Knowledge** | `get_skill` |
 
-Four ready-made prompts come with them: `design_screen`, `audit_design`, `setup_design_system` and `review_copy`. In Claude Code they appear as `/mcp__figma-bridge__design_screen` and so on.
+Five ready-made prompts come with them: `design_screen`, `polish_screen`, `audit_design`, `setup_design_system` and `review_copy`. In Claude Code they appear as `/mcp__figma-bridge__design_screen` and so on.
 
 ## Safety
 
-- **Undo works as you expect.** One call is one step in Figma's history. Component properties and Dev Mode status are the exception, because Figma closes a step for each of those.
-- **Failures leave nothing behind.** A call that fails or times out is rolled back, and its code can no longer touch the file. Your own earlier edits stay.
-- **Existing work is protected.** The agent is told to save a named version before changing a design it did not make, and a component that still has instances is not deleted by accident.
-- **Your files are not overwritten.** An export that would replace a different file is refused unless you ask for it.
+- **Avoid concurrent edits.** Figma can group manual and bridge changes in the same step. Even one automatic undo may affect both. Preview removes its temporary copies directly and can add history entries.
+- **Time limits include queue time.** The plugin skips expired commands. After a timeout or disconnect, inspect the document before retrying.
+- **Save a checkpoint.** The agent is instructed to save a named version before changing an existing design. Deleting a component that still has instances requires an explicit override.
+- **Exports protect existing files.** Replacing different content requires permission, except for token files that still have their export marker.
 
 The [reference](docs/reference.md#safety) covers the edge cases.
 

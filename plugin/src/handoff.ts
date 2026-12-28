@@ -2,8 +2,9 @@
 // link_prototype: connecting layers to the screens they open.
 
 import type { CommandParams } from "../../src/protocol";
-import { addAnnotation } from "./helpers";
+import { prepareAnnotation } from "./helpers";
 import { layerPath, pageNodeOf } from "./layers";
+import { Run } from "./run";
 import { errorMessage, safe, type Json } from "./util";
 import { fail } from "./validate";
 
@@ -28,11 +29,10 @@ const STATUS = { ready: "READY_FOR_DEV", completed: "COMPLETED" } as const;
 export async function prepareHandoff(params: CommandParams["prepare_handoff"]): Promise<{ json: Json; touched: SceneNode[] }> {
   const out: Json = {};
   const touched: SceneNode[] = [];
-  const target = params.nodeId ? await layer(params.nodeId, "nodeId") : figma.currentPage.selection[0];
-  const needsTarget = params.status !== undefined || (params.links || []).some((link) => !link.nodeId);
-  if (!target && needsTarget) throw new Error("Nothing is selected in Figma. Pass the nodeId of the screen.");
+  const target = params.nodeId === undefined ? undefined : await layer(params.nodeId, "nodeId");
 
   if (params.status !== undefined) {
+    if (!target) throw new Error("Pass the nodeId of the screen.");
     if (!underPage(target)) {
       const screen = screenOf(target);
       fail("nodeId", `"${target.name}" is inside another frame, and Figma only gives a status to frames directly on the page or in a section. Use "${screen.name}" (${screen.id})`);
@@ -42,24 +42,40 @@ export async function prepareHandoff(params: CommandParams["prepare_handoff"]): 
     touched.push(target);
   }
 
+  // Resolve every target before adding any links. A later invalid node must
+  // not leave earlier links behind outside Figma's undo history.
+  const targets: SceneNode[] = [];
+  for (const link of params.links || []) {
+    const node = link.nodeId === undefined ? target : await layer(link.nodeId, `links[${targets.length}].nodeId`);
+    if (!node) throw new Error("Pass the nodeId of the screen.");
+    targets.push(node);
+  }
+
   const notes: Json[] = [];
+  const writes: (() => void)[] = [];
   for (let i = 0; i < (params.notes || []).length; i++) {
     const note = (params.notes || [])[i];
     const node = await layer(note.nodeId, `notes[${i}].nodeId`);
-    const present = safe(() => (node as FrameNode).annotations) || [];
+    const present = () => (safe(() => (node as FrameNode).annotations) || [])
+      .some((a) => (a.labelMarkdown || a.label || "").trim() === note.text.trim());
     // The same handoff can be prepared twice without doubling every note.
-    if (present.some((a) => (a.labelMarkdown || a.label || "").trim() === note.text.trim())) {
-      notes.push({ nodeId: node.id, name: node.name, alreadyThere: true });
+    const item: Json = { nodeId: node.id, name: node.name };
+    notes.push(item);
+    if (present()) {
+      item.alreadyThere = true;
       continue;
     }
-    await addAnnotation(node, note.text, note.category, `notes[${i}]`);
-    notes.push({ nodeId: node.id, name: node.name });
-    touched.push(node);
+    const apply = await prepareAnnotation(node, note.text, note.category, `notes[${i}]`);
+    writes.push(() => {
+      if (present()) item.alreadyThere = true;
+      else touched.push(apply());
+    });
   }
+  for (const write of writes) write();
   if (notes.length) out.notes = notes;
 
   // After the notes: Figma ends the undo step when a status is set, so this keeps them in one.
-  if (params.status !== undefined) {
+  if (params.status !== undefined && target) {
     const type = params.status === "none" ? undefined : STATUS[params.status];
     (target as FrameNode).devStatus = !type ? null : params.statusNote ? { type, description: params.statusNote } : { type };
   }
@@ -69,7 +85,7 @@ export async function prepareHandoff(params: CommandParams["prepare_handoff"]): 
   const links: Json[] = [];
   for (let i = 0; i < (params.links || []).length; i++) {
     const link = (params.links || [])[i];
-    const node = link.nodeId ? await layer(link.nodeId, `links[${i}].nodeId`) : target;
+    const node = targets[i];
     const item: Json = { nodeId: node.id, name: node.name, url: link.url };
     try {
       const present = await (node as FrameNode).getDevResourcesAsync();
@@ -108,14 +124,13 @@ function transitionOf(link: LinkSpec, path: string): Transition | null {
   return { type: DIRECTIONAL[name] as "MOVE_IN", direction: (link.direction || "left").toUpperCase() as "LEFT", matchLayers: false, ...common };
 }
 
-async function actionOf(link: LinkSpec, from: SceneNode, path: string): Promise<Action> {
+function actionOf(link: LinkSpec, from: SceneNode, to: SceneNode | undefined, path: string): Action {
   if (link.action === "back" || link.action === "close") return { type: link.action === "back" ? "BACK" : "CLOSE" };
   if (link.action === "url") {
     if (!link.url) fail(`${path}.url`, "is needed to open a web page");
     return { type: "URL", url: link.url };
   }
-  if (!link.to) fail(`${path}.to`, "is needed: the id of the screen to open");
-  let to = await layer(link.to, `${path}.to`);
+  if (!to) fail(`${path}.to`, "is needed: the id of the screen to open");
   if (pageNodeOf(to) !== pageNodeOf(from)) fail(`${path}.to`, `"${to.name}" is on another page; prototype links stay within one page`);
   if (link.action === "navigate" || link.action === "overlay" || link.action === "swap") {
     if (!underPage(to)) {
@@ -127,8 +142,8 @@ async function actionOf(link: LinkSpec, from: SceneNode, path: string): Promise<
   return { type: "NODE", destinationId: to.id, navigation: NAVIGATION[link.action], transition: transitionOf(link, path), resetScrollPosition: link.action === "navigate" };
 }
 
-export async function linkPrototype(params: CommandParams["link_prototype"]): Promise<Json> {
-  const out: Json[] = [];
+export async function linkPrototype(params: CommandParams["link_prototype"], beginWrite: () => void): Promise<Json> {
+  const plans = [];
   for (let i = 0; i < params.links.length; i++) {
     const link = params.links[i];
     const path = `links[${i}]`;
@@ -139,29 +154,41 @@ export async function linkPrototype(params: CommandParams["link_prototype"]): Pr
       const screen = screenOf(source);
       fail(`${path}.from`, `a link after a delay belongs to a whole screen. Use "${screen.name}" (${screen.id})`);
     }
+    const to = link.to ? await layer(link.to, `${path}.to`) : undefined;
+    const action = link.action === "none" ? undefined : actionOf(link, source, to, path);
+    plans.push({ source, to, link, path, action });
+  }
+  const start = params.startAt ? await layer(params.startAt, "startAt") : undefined;
+  if (start && !underPage(start)) fail("startAt", `"${start.name}" is not a screen; use ${screenOf(start).id}`);
+
+  // Resolve every ID before writing. Read reactions just before each setter
+  // so multiple triggers on the same source preserve earlier links.
+  const out: Json[] = [];
+  for (const { source, to, link, path, action } of plans) {
     const type = TRIGGERS[link.on];
     const kept = (source.reactions || []).filter((reaction) => !reaction.trigger || reaction.trigger.type !== type);
     const replaced = (source.reactions || []).length - kept.length;
     let trigger: Trigger = { type } as Trigger;
     if (link.on === "delay") trigger = { type: "AFTER_TIMEOUT", timeout: (link.delay !== undefined ? link.delay : 800) / 1000 };
     let next: Reaction[] = kept.map(({ trigger, actions, action }) => ({ trigger, actions: actions || (action ? [action] : []) }));
-    if (link.action !== "none") next = next.concat({ trigger, actions: [await actionOf(link, source, path)] });
+    if (action) next = next.concat({ trigger, actions: [action] });
+    beginWrite();
     try {
-      await source.setReactionsAsync(next);
+      await Run.write(source.setReactionsAsync(next));
     } catch (err) {
       fail(path, `Figma refused this link: ${errorMessage(err)}`);
     }
     const item: Json = { from: { id: source.id, path: layerPath(source) }, on: link.on, action: link.action };
-    if (link.to) item.to = { id: link.to, name: (await layer(link.to, `${path}.to`)).name };
+    if (to) item.to = { id: to.id, name: to.name };
     if (replaced) item.replaced = replaced;
     out.push(item);
   }
   const json: Json = { links: out };
-  if (params.startAt) {
-    const node = await layer(params.startAt, "startAt");
+  if (start) {
+    const node = start;
     const page = pageNodeOf(node) as PageNode;
-    if (!underPage(node)) fail("startAt", `"${node.name}" is not a screen; use ${screenOf(node).id}`);
     if (!page.flowStartingPoints.some((point) => point.nodeId === node.id)) {
+      beginWrite();
       page.flowStartingPoints = [...page.flowStartingPoints.map(({ nodeId, name }) => ({ nodeId, name })), { nodeId: node.id, name: params.flowName || node.name }];
     }
     json.startsAt = { id: node.id, name: node.name };

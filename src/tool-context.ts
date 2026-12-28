@@ -71,7 +71,7 @@ export function guardWith(bridge: FigmaBridge): ToolContext["guarded"] {
   return async (run) => {
     let result: ToolResult;
     try {
-      result = await run();
+      result = await bridge.withTarget(run);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       result = { content: [{ type: "text", text: `Error: ${message}` }], isError: true };

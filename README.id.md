@@ -28,10 +28,10 @@
 
 - **Bekerja di file Anda.** Agent membuat frame auto layout, teks, komponen, dan variable yang bisa Anda edit seperti buatan sendiri.
 - **Memakai design system Anda.** Warna, jarak, text style, dan komponen dihubungkan lewat nama, dan token baru bisa punya nilai Light dan Dark.
-- **Memeriksa hasilnya sendiri.** `check_design` menemukan teks terpotong, kontras rendah, target sentuh kecil, dan warna di luar token. `preview_design` mencoba lebar lain, mode Dark, dan teks lebih panjang di salinan sementara.
-- **Aman dicoba.** Hampir setiap panggilan adalah satu langkah undo, dan panggilan yang gagal dibatalkan seluruhnya.
+- **Memeriksa hasilnya sendiri.** `check_design` menemukan teks terpotong, kontras rendah, target sentuh kecil, warna dan jarak di luar token, serta cacat kecil yang membuat layar terlihat generik, seperti baris yang sedikit meleset atau sudut yang tidak pas. `preview_design` mencoba lebar lain, mode Dark, dan teks lebih panjang di salinan sementara.
+- **Periksa edit yang terputus.** Bridge mengelompokkan edit untuk undo bila memungkinkan. Perubahan sebagian bisa tertinggal jika operasi gagal.
 - **Berujung ke kode.** Token menjadi CSS, tema Tailwind v4, atau JSON; layer menjadi file SVG, PNG, JPG, atau PDF di project Anda.
-- **Membawa pengetahuan desain.** Empat skill bawaan mencakup arah desain, design system, aksesibilitas, dan teks antarmuka.
+- **Membawa pengetahuan desain.** Enam skill bawaan mencakup apa yang didesain, cara membangunnya di Figma, merapikan layar yang sudah jadi, design system, aksesibilitas, dan teks antarmuka.
 
 ## Mulai cepat
 
@@ -119,26 +119,26 @@ Anda tidak perlu menulisnya sendiri; agent yang melakukannya. Di file yang punya
 
 ## Tools
 
-36 tool dalam tujuh kelompok. Fungsi masing-masing dijelaskan di [referensi](docs/reference.id.md#tools).
+37 tool dalam tujuh kelompok. Fungsi masing-masing dijelaskan di [referensi](docs/reference.id.md#tools).
 
 | Kelompok | Tool |
 | --- | --- |
 | **Membaca** | `get_status` `get_document_info` `get_selection` `get_node` `find_nodes` `get_changes` |
-| **Design system** | `get_styles` `define_tokens` `get_components` `create_component_set` `find_usages` `replace_usages` `audit_design_system` `list_fonts` `find_icons` `save_library_catalog` |
+| **Design system** | `get_styles` `make_palette` `define_tokens` `get_components` `create_component_set` `find_usages` `replace_usages` `audit_design_system` `list_fonts` `find_icons` `save_library_catalog` |
 | **Mendesain** | `build_design` `update_nodes` `edit_layers` `fill_from_data` `sync_copy` `place_image` `link_prototype` `execute_code` |
 | **Memeriksa** | `check_design` `fix_design` `preview_design` `export_node` |
 | **Ke kode** | `get_code_context` `export_tokens` `export_assets` `prepare_handoff` |
 | **Bekerja bersama** | `show_in_figma` `select_file` `save_checkpoint` |
 | **Pengetahuan** | `get_skill` |
 
-Ada juga empat prompt siap pakai: `design_screen`, `audit_design`, `setup_design_system`, dan `review_copy`. Di Claude Code, prompt muncul sebagai `/mcp__figma-bridge__design_screen` dan seterusnya.
+Ada juga lima prompt siap pakai: `design_screen`, `polish_screen`, `audit_design`, `setup_design_system`, dan `review_copy`. Di Claude Code, prompt muncul sebagai `/mcp__figma-bridge__design_screen` dan seterusnya.
 
 ## Keamanan
 
-- **Undo bekerja seperti biasa.** Satu panggilan adalah satu langkah di riwayat Figma. Pengecualiannya properti komponen dan status Dev Mode, karena Figma menutup satu langkah untuk setiap perubahannya.
-- **Kegagalan tidak meninggalkan sisa.** Panggilan yang gagal atau melewati batas waktu dibatalkan, dan kodenya tidak bisa lagi menyentuh file. Editan Anda sebelumnya tetap ada.
-- **Desain yang sudah ada terlindungi.** Agent diminta menyimpan versi bernama sebelum mengubah desain yang bukan buatannya, dan komponen yang masih punya instance tidak terhapus tanpa sengaja.
-- **File Anda tidak ditimpa.** Ekspor yang akan mengganti file dengan isi berbeda ditolak, kecuali Anda memintanya.
+- **Hindari edit bersamaan.** Figma bisa menggabungkan edit manual dan edit bridge dalam satu langkah. Satu percobaan undo otomatis pun bisa mengenai keduanya. Preview menghapus salinan sementara secara langsung dan dapat menambah langkah riwayat.
+- **Batas waktu mencakup antrean.** Plugin melewati perintah yang sudah kedaluwarsa. Setelah timeout atau koneksi terputus, periksa dokumen sebelum mencoba lagi.
+- **Simpan checkpoint.** Agent diminta menyimpan versi bernama sebelum mengubah desain yang sudah ada. Penghapusan komponen yang masih punya instance memerlukan izin eksplisit.
+- **Ekspor melindungi file yang sudah ada.** Penggantian isi memerlukan izin, kecuali untuk file token yang masih memiliki penanda ekspor.
 
 Kasus khususnya ada di [referensi](docs/reference.id.md#keamanan).
 

@@ -40,9 +40,30 @@ export async function saveCatalog(snapshot: { fileName: string; components: any[
     components: snapshot.components.map(({ id: _id, page: _page, ...rest }) => rest),
     styles: snapshot.styles,
   };
-  const path = join(catalogDir(), `${slug(snapshot.fileName)}.json`);
-  await writeFile(path, JSON.stringify(catalog, null, 2));
-  return path;
+  // Keep existing paths, including those saved by earlier bridge versions.
+  // Two different names can normalize to the same slug. Reserve the first
+  // free suffix and never overwrite an unrelated or unreadable catalog.
+  const base = slug(snapshot.fileName);
+  const content = JSON.stringify(catalog, null, 2);
+  for (let n = 1; ; n++) {
+    const path = join(catalogDir(), `${base}${n === 1 ? "" : "-" + n}.json`);
+    try {
+      await writeFile(path, content, { flag: "wx" });
+      return path;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+    let saved: Catalog;
+    try {
+      saved = JSON.parse(await readFile(path, "utf8"));
+    } catch (err) {
+      if (err instanceof SyntaxError) continue;
+      throw err;
+    }
+    if (saved?.library !== catalog.library || !Array.isArray(saved.components) || !Array.isArray(saved.styles)) continue;
+    await writeFile(path, content);
+    return path;
+  }
 }
 
 export async function loadCatalogs(): Promise<Catalog[]> {

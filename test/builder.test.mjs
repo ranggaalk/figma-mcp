@@ -169,7 +169,7 @@ test("a failure in the middle of building rolls everything back", async () => {
       spec: { type: "frame", children: [{ type: "rect", width: 4, height: 4 }, { type: "ellipse", width: 4, height: 4 }] },
     });
     assert.equal(result.isError, true);
-    assert.match(textOf(result), /simulated Figma failure[\s\S]*undone/);
+    assert.match(textOf(result), /simulated Figma failure[\s\S]*undo marker disappeared/);
     assert.equal(pageCount(), 0);
   } finally {
     figma.createEllipse = original;
@@ -508,4 +508,468 @@ test("text inside a frame without auto layout is sized by its auto-resize mode",
   const top = await server.call("build_design", { spec: { type: "text", text: "On the page" } });
   assert.equal(top.isError, undefined, textOf(top));
   assert.equal((await node(jsonOf(top).root.id)).textAutoResize, "WIDTH_AND_HEIGHT");
+});
+
+// ------------------------------------------------ one side at a time
+
+const run = async (tool, args) => {
+  const result = await server.call(tool, args);
+  assert.equal(result.isError, undefined, textOf(result));
+  return jsonOf(result);
+};
+const refused = async (tool, args, expected) => {
+  const result = await server.call(tool, args);
+  assert.equal(result.isError, true, JSON.stringify(args));
+  assert.match(textOf(result), expected);
+};
+const place = async (spec) => node((await run("build_design", { spec })).root.id);
+const update = (target, props) => run("update_nodes", { updates: [{ nodeId: target.id, props }] });
+
+test("changing one side leaves the other side following its content", async () => {
+  const modes = (n) => [n.layoutSizingHorizontal, n.layoutSizingVertical];
+  const line = (text) => ({ type: "text", text, width: "fill", size: 16, lineHeight: 24 });
+  const words = "Nasi ayam goreng sambal terasi dengan lalapan dan sayur asem";
+
+  // Found while building a receipt: a new width alone locked the height, and longer text was cut off.
+  for (const type of ["frame", "component"]) {
+    const box = await place({ type, name: "Row", width: 320, padding: 8, gap: 4, children: [line("Es teh"), line("1 porsi")] });
+    const { updated } = await update(box, { width: 160 });
+    assert.deepEqual([modes(box), updated[0].width, updated[0].height], [["FIXED", "HUG"], 160, 68], type);
+    await update(box.children[0], { text: words });
+    assert.ok(box.height > 68, `${type}: grows with its text`);
+    await update(box, { height: 200 });
+    assert.deepEqual([modes(box), box.height], [["FIXED", "FIXED"], 200], `${type}: a height that is asked for is fixed`);
+  }
+
+  const chip = await place({ type: "frame", name: "Chip", layout: "horizontal", padding: 8, children: [{ type: "text", text: "Lunas" }] });
+  const before = chip.width;
+  await update(chip, { height: 48 });
+  assert.deepEqual([modes(chip), chip.width, chip.height], [["HUG", "FIXED"], before, 48], "the same the other way round");
+
+  // A grid, and a frame that gets its layout in the same call.
+  const grid = await place({ type: "frame", name: "Grid", layout: "grid", columns: 2, width: 320, children: [line("Satu"), line("Dua")] });
+  await update(grid, { width: 200 });
+  assert.deepEqual(modes(grid), ["FIXED", "HUG"]);
+
+  // Next to a side that fills its parent.
+  const list = await place({ type: "frame", name: "List", width: 320, children: [{ type: "frame", name: "Item", width: "fill", padding: 8, children: [line("Tempe")] }] });
+  const [item] = list.children;
+  await update(item, { height: 90 });
+  assert.deepEqual([modes(item), item.width, item.height], [["FILL", "FIXED"], 320, 90]);
+  await update(item, { width: 200, height: "hug" });
+  assert.deepEqual([modes(item), item.width, item.height], [["FIXED", "HUG"], 200, 40]);
+});
+
+test("an instance placed with only a width grows with its text", async () => {
+  const main = await place({
+    type: "component",
+    name: "Order line",
+    width: 320,
+    padding: 8,
+    children: [{ type: "text", name: "Dish", text: "Es teh", width: "fill", size: 16, lineHeight: 24 }],
+  });
+  const card = await place({ type: "frame", name: "Order", width: 360, children: [{ type: "instance", component: main.id, width: 120 }] });
+  const [placed] = card.children;
+  assert.deepEqual([placed.width, placed.layoutSizingHorizontal, placed.layoutSizingVertical], [120, "FIXED", "HUG"]);
+  await update(placed.children[0], { text: "Nasi ayam goreng sambal terasi" });
+  assert.ok(placed.height > 40, `still ${placed.height} px high`);
+  await update(placed, { width: 100 });
+  assert.equal(placed.layoutSizingVertical, "HUG");
+});
+
+// ------------------------------------------------ line weight of icons
+
+const shapesOf = (icon) => icon.findAll((n) => n.type !== "GROUP" && n.type !== "FRAME");
+/** Line weight of every shape in an icon, rounded like Figma shows it. */
+const weights = (icon) => shapesOf(icon).map((n) => Math.round(n.strokeWeight * 100) / 100);
+const sizeOf = (n) => [n.width, n.height].map((v) => Math.round(v * 100) / 100);
+/** Test layers made straight in the mock, outside the undo history. */
+const make = (work) => figma._test.setup(work);
+const shape = (create, parent, props) => {
+  const n = create();
+  const { width = 24, height = 24, ...rest } = props;
+  n.resize(width, height);
+  Object.assign(n, rest);
+  parent.appendChild(n);
+  return n;
+};
+const INK = { type: "SOLID", visible: true, opacity: 1, blendMode: "NORMAL", color: { r: 0, g: 0, b: 0 } };
+const FILLED = '<svg width="24" height="24" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>';
+const GROUPED =
+  '<svg width="24" height="24" fill="none" stroke="#000" stroke-width="2"><path d="M4 12h16"/><g stroke-width="3"><path d="M4 6h16"/><g><circle cx="12" cy="12" r="2"/></g></g></svg>';
+
+test("strokeWeight on an svg is the line weight after scaling", async () => {
+  const row = await place({
+    type: "frame",
+    layout: "horizontal",
+    children: [
+      { type: "svg", icon: "search", width: 16, strokeWeight: 1.5 },
+      { type: "svg", icon: "settings", width: 32, strokeWeight: 1.5 },
+      { type: "svg", svg: GROUPED, width: 48, strokeWeight: 1.5 },
+      { type: "svg", icon: "bell", strokeWeight: 1.5 },
+      { type: "svg", icon: "search", width: 16 },
+      { type: "svg", svg: FILLED, width: 12, strokeWeight: 1.5 },
+    ],
+  });
+  const [small, large, grouped, unscaled, plain, filled] = row.children;
+  assert.deepEqual([small, large, grouped, unscaled].map((icon) => icon.width), [16, 32, 48, 24]);
+  assert.ok(shapesOf(small).length > 1, "an icon with several shapes");
+  for (const icon of [small, large, grouped, unscaled]) assert.ok(weights(icon).every((w) => w === 1.5), `${icon.name}: ${weights(icon)}`);
+  assert.equal(weights(grouped).length, 3, "shapes in groups count too");
+  assert.equal(small.strokes.length, 0, "the frame around the icon gets no border");
+  assert.ok(weights(plain).every((w) => w === 1.33), "without strokeWeight the lines scale with the icon");
+  assert.equal(filled.width, 12);
+  assert.deepEqual(shapesOf(filled).map((n) => [n.strokes.length, n.strokeWeight]), [[0, 0.5]], "a filled icon ignores it");
+  assert.equal(figma._test.undoDepth(), 1, "one undo step");
+});
+
+test("strokeWeight on an svg takes a plain number above 0", async () => {
+  for (const [strokeWeight, expected] of [
+    [0, /spec\.children\[0\]\.strokeWeight: must be a number of pixels above 0, such as 1\.5, got 0/],
+    [-1, /strokeWeight: must be a number of pixels above 0.*got -1/],
+    ["1.5", /strokeWeight: must be a number of pixels above 0.*got "1\.5"/],
+    [null, /strokeWeight: must be a number of pixels above 0.*got null/],
+    [{ variable: "border/1" }, /strokeWeight: must be a number.*the lines of an icon cannot use a variable/],
+  ]) {
+    await refused("build_design", { spec: { type: "frame", children: [{ type: "svg", icon: "search", strokeWeight }] } }, expected);
+  }
+  await refused("build_design", { spec: { type: "svg", icon: "search", strokeWidth: 1.5 } }, /spec\.strokeWidth: unknown property for a svg \(did you mean "strokeWeight"\?\)/);
+  assert.equal(pageCount(), 0);
+
+  const icon = await place({ type: "svg", icon: "search" });
+  for (const strokeWeight of [0, { variable: "border/1" }]) {
+    await refused("update_nodes", { updates: [{ nodeId: icon.id, props: { strokeWeight } }] }, /updates\[0\]\.props\.strokeWeight: must be a number of pixels above 0/);
+  }
+  assert.ok(weights(icon).every((w) => w === 2));
+  assert.equal(figma._test.undoDepth(), 1, "only the build");
+});
+
+test("update_nodes sets the line weight of an icon that is already there", async () => {
+  const icon = await place({ type: "svg", icon: "search", width: 16 });
+  await update(icon, { strokeWeight: 1.5 });
+  assert.ok(weights(icon).every((w) => w === 1.5), String(weights(icon)));
+  assert.equal(icon.strokeWeight, 1 * (16 / 24), "the frame's own border weight is left alone");
+  assert.deepEqual(sizeOf(icon), [16, 16]);
+  assert.equal(figma._test.undoDepth(), 2, "build + one step for the update");
+  figma.triggerUndo();
+  assert.ok(weights(icon).every((w) => w === 1.33), "undo brings the old lines back");
+
+  // With a new size in the same call, the weight is the one at the final size.
+  await update(icon, { width: 20, strokeWeight: 1.75 });
+  assert.deepEqual(sizeOf(icon), [20, 20]);
+  assert.ok(weights(icon).every((w) => w === 1.75));
+  // Also when the call lists the icon twice, in the unlucky order.
+  await run("update_nodes", { updates: [{ nodeId: icon.id, props: { strokeWeight: 1.25 } }, { nodeId: icon.id, props: { width: 40 } }] });
+  assert.deepEqual(sizeOf(icon), [40, 40]);
+  assert.ok(weights(icon).every((w) => w === 1.25));
+
+  const filled = await place({ type: "svg", svg: FILLED });
+  await update(filled, { strokeWeight: 1.5, width: 16 });
+  assert.deepEqual([filled.width, filled.strokeWeight, shapesOf(filled)[0].strokes.length], [16, 16 / 24, 0], "a filled icon is only scaled");
+  const grouped = await place({ type: "svg", svg: GROUPED });
+  await update(grouped, { strokeWeight: 1 });
+  assert.deepEqual(weights(grouped), [1, 1, 1]);
+});
+
+test("update_nodes recolors an icon, also in an instance, and says what else color is for", async () => {
+  await run("define_tokens", { collections: [{ name: "Warna", variables: { "ikon/redup": "#64748B" } }] });
+  const paintOf = (shape, field = "strokes") => shape[field].map((p) => [p.color, p.boundVariables?.color?.id]);
+  const icon = await place({ type: "svg", icon: "search", color: "#000000" });
+  await update(icon, { color: "#FF0000", width: 16, strokeWeight: 1.5 });
+  for (const shape of shapesOf(icon)) assert.deepEqual([paintOf(shape), shape.fills.length, shape.strokeWeight], [[[{ r: 1, g: 0, b: 0 }, undefined]], 0, 1.5]);
+  assert.deepEqual(icon.fills, [], "the frame around it stays clear");
+  figma.triggerUndo();
+  assert.deepEqual(paintOf(shapesOf(icon)[0])[0][0], { r: 0, g: 0, b: 0 }, "one undo step");
+  await update(icon, { color: { variable: "ikon/redup" } });
+  assert.match(paintOf(shapesOf(icon)[0])[0][1], /^VariableID/);
+
+  const component = await place({ type: "component", name: "Tombol", layout: "horizontal", children: [{ type: "svg", icon: "plus", color: "#000000" }] });
+  const instance = make(() => component.createInstance());
+  await update(instance.children[0], { color: "#FFFFFF" });
+  assert.deepEqual(paintOf(shapesOf(instance.children[0])[0])[0][0], { r: 1, g: 1, b: 1 });
+  assert.deepEqual(paintOf(shapesOf(component.children[0])[0])[0][0], { r: 0, g: 0, b: 0 }, "the main component keeps its own");
+
+  await refused("update_nodes", { updates: [{ nodeId: component.id, props: { color: "#FFFFFF" } }] }, /props\.color: only texts and icons have a color; use fill/);
+});
+
+test("update_nodes scales an icon as a whole and keeps its proportions", async () => {
+  const icon = await place({ type: "svg", icon: "search" });
+  await update(icon, { width: 16 });
+  assert.deepEqual(sizeOf(icon), [16, 16], "one side is enough");
+  assert.deepEqual(sizeOf(shapesOf(icon)[0]), [16, 16], "the drawing is scaled, not cropped");
+  assert.ok(weights(icon).every((w) => w === 1.33), "as in build_design");
+  await update(icon, { width: 48, height: 32 });
+  assert.deepEqual(sizeOf(icon), [32, 32], "both sides: the icon fits in the box");
+
+  // Stretched to its parent before: the new size wins over the old mode.
+  const list = await place({ type: "frame", width: 24, children: [{ type: "svg", icon: "search" }] });
+  const [stretched] = list.children;
+  make(() => (stretched.layoutSizingHorizontal = "FILL"));
+  await update(stretched, { width: 20 });
+  assert.deepEqual([stretched.layoutSizingHorizontal, stretched.width], ["FIXED", 20]);
+  await refused("update_nodes", { updates: [{ nodeId: stretched.id, props: { width: "fill" } }] }, /props\.width: icons keep their aspect ratio; give a number of pixels/);
+});
+
+test("a small drawing that is not square takes the size it is given", async () => {
+  const drawn = async (width, height) => place({ type: "svg", svg: `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" fill="none"><path d="M0 0H${width}" stroke="#000000" stroke-width="2"/></svg>` });
+  for (const [size, props, expected] of [
+    [[64, 24], { width: 64, height: 40 }, [64, 40]],
+    [[64, 24], { height: 40 }, [64, 40]],
+    [[64, 1], { width: 320 }, [320, 1]],
+    [[24, 64], { height: 200 }, [24, 200]],
+  ]) {
+    const node = await drawn(...size);
+    await update(node, props);
+    assert.deepEqual(sizeOf(node), expected, JSON.stringify(props));
+  }
+});
+
+test("a drawing that becomes a frame in the same call is sized as one", async () => {
+  const icon = await place({ type: "svg", icon: "search" });
+  await run("update_nodes", { updates: [{ nodeId: icon.id, props: { layout: "horizontal", padding: 8 } }, { nodeId: icon.id, props: { width: 40, height: 48 } }] });
+  assert.deepEqual(sizeOf(icon), [40, 48]);
+  const tile = await place({ type: "svg", icon: "search" });
+  await update(tile, { fill: "#EEEEEE", width: 40, height: 48 });
+  assert.deepEqual(sizeOf(tile), [40, 48]);
+});
+
+test("icons are recognised in the forms Figma files have them", async () => {
+  const icons = make(() => {
+    const frame = (type, build, props = {}) => {
+      const n = type === "component" ? figma.createComponent() : figma.createFrame();
+      n.resize(24, 24);
+      Object.assign(n, { fills: [], ...props });
+      build(n);
+      return n;
+    };
+    const line = { fills: [], strokes: [INK], strokeWeight: 2 };
+    return {
+      component: frame("component", (n) => shape(figma.createEllipse, n, line)),
+      // Lucide's layout-grid, drawn with rectangles, one of them with sides that differ.
+      outlines: frame("frame", (n) => {
+        shape(figma.createRectangle, n, { ...line, width: 10, height: 10 });
+        shape(figma.createRectangle, n, { ...line, width: 10, height: 10 }).strokeTopWeight = 4;
+      }),
+      wrapped: frame("frame", (n) => {
+        const inner = shape(figma.createFrame, n, { fills: [] });
+        shape(figma.createEllipse, inner, line);
+      }),
+      hidden: frame("frame", (n) => shape(figma.createEllipse, n, line), { strokes: [{ ...INK, visible: false }] }),
+    };
+  });
+  assert.equal(shapesOf(icons.outlines)[1].strokeWeight, figma.mixed);
+  for (const [name, icon] of Object.entries(icons)) {
+    await update(icon, { width: 12, strokeWeight: 1.5 });
+    assert.deepEqual(sizeOf(icon), [12, 12], name);
+    assert.ok(weights(icon).every((w) => w === 1.5), `${name}: ${weights(icon)}`);
+  }
+});
+
+test("frames that only look like icons keep their size and border as before", async () => {
+  const icon = { type: "svg", icon: "search", width: 24 };
+  const outline = { fills: [], strokes: [INK], strokeWeight: 2 };
+  const free = (props) => ({ type: "frame", layout: "none", width: 40, height: 40, fill: null, ...props });
+  const target = await place(free({ children: [icon] }));
+  const row = await place(free({ width: 64, height: 24, children: [icon, { ...icon, x: 32 }] }));
+  const button = await place({ type: "frame", padding: 8, children: [icon] });
+  const wrapper = await place({ type: "frame", children: [icon] });
+  const bar = await place(free({ height: 4, children: [{ type: "rect", width: 40, height: 4, fill: "#E2E8F0" }, { type: "rect", width: 12, height: 4, fill: "#0F172A" }] }));
+  const badge = await place(free({ children: [{ type: "text", text: "3" }] }));
+  const [picture, chart, tile] = make(() => {
+    const surface = (width, height, props) => {
+      const n = figma.createFrame();
+      n.resize(width, height);
+      n.fills = [];
+      shape(figma.createEllipse, n, { ...outline, width: 10, height: 10, ...props });
+      return n;
+    };
+    const filled = surface(40, 40);
+    filled.fills = [INK];
+    const photo = surface(40, 40, { fills: [{ type: "IMAGE", imageHash: "x", scaleMode: "FILL", visible: true }] });
+    photo.appendChild(figma.createNodeFromSvg(FILLED).children[0]);
+    return [photo, surface(320, 120), filled];
+  });
+  for (const [name, frame] of Object.entries({ target, row, button, wrapper, bar, badge, picture, chart })) {
+    const before = weights(frame);
+    const height = frame.height;
+    await update(frame, { width: 56, strokeWeight: 3 });
+    assert.deepEqual([frame.width, frame.height, frame.strokeWeight], [56, height, 3], `${name}: the frame`);
+    assert.deepEqual(weights(frame).filter((w) => !Number.isNaN(w)), before.filter((w) => !Number.isNaN(w)), `${name}: what is in it`);
+  }
+  // A background makes it a surface that may take any shape, but its lines are still the icon's.
+  await update(tile, { width: 56, strokeWeight: 3 });
+  assert.deepEqual([tile.width, tile.height, tile.strokeWeight, weights(tile)[0]], [56, 40, 1, 3]);
+
+  // A border, there already or in this call, is what strokeWeight is about.
+  const bordered = await place({ type: "svg", icon: "search" });
+  await update(bordered, { stroke: "#E2E8F0", strokeWeight: 1 });
+  assert.equal(bordered.strokeWeight, 1);
+  await update(bordered, { strokeWeight: 3 });
+  assert.equal(bordered.strokeWeight, 3);
+  assert.ok(weights(bordered).every((w) => w === 2));
+  const padded = await place({ type: "svg", icon: "search" });
+  await update(padded, { layout: "horizontal", padding: 8, width: 40, height: 48 });
+  assert.deepEqual([padded.layoutMode, padded.width, padded.height], ["HORIZONTAL", 40, 48], "auto layout makes it a frame");
+});
+
+test("icons in instances point to the main component", async () => {
+  const button = await place({ type: "component", name: "Icon button", children: [{ type: "svg", icon: "search" }] });
+  const glyph = await place({ type: "component", name: "Glyph", layout: "none", width: 24, height: 24, fill: null, children: [{ type: "svg", icon: "bell" }] });
+  const [inside, whole] = make(() => [button.createInstance().children[0], glyph.createInstance()]);
+  figma._test.resetUndo();
+  const source = button.children[0].id;
+  for (const [props, key] of [[{ strokeWeight: 1.5 }, "strokeWeight"], [{ width: 16 }, "width"], [{ height: 16 }, "height"]]) {
+    await refused(
+      "update_nodes",
+      { updates: [{ nodeId: inside.id, props }] },
+      new RegExp(`updates\\[0\\]\\.props\\.${key}: this icon is inside an instance of "Icon button"; change it in the main component instead \\(nodeId "${source}"\\)`),
+    );
+  }
+  await refused("update_nodes", { updates: [{ nodeId: whole.id, props: { strokeWeight: 1.5 } }] }, new RegExp(`this icon is an instance of "Glyph"; change it in the main component instead \\(nodeId "${glyph.id}"\\)`));
+  assert.ok([inside, whole].every((icon) => weights(icon).every((w) => w === 2)));
+  assert.equal(figma._test.undoDepth(), 0, "refused before anything changed");
+
+  // The id it names works.
+  await update({ id: source }, { width: 16, strokeWeight: 1.5 });
+  assert.ok(weights(button.children[0]).every((w) => w === 1.5));
+  await update(glyph, { strokeWeight: 1.5 });
+  assert.ok(weights(glyph).every((w) => w === 1.5));
+
+  make(() => (button._p.remote = true));
+  await refused("update_nodes", { updates: [{ nodeId: inside.id, props: { strokeWeight: 1 } }] }, /inside an instance of "Icon button", whose main component is not in this file; change it there, or detach the instance/);
+});
+
+// ------------------------------------------------------------ text case
+
+test("textCase sets the case of a text and of its spans", async () => {
+  const frame = await place({
+    type: "frame",
+    children: [
+      { type: "text", text: "Overview" },
+      ...["none", "upper", "lower", "title"].map((textCase) => ({ type: "text", text: "Overview", textCase })),
+      { type: "text", textCase: "upper", spans: [{ text: "New " }, { text: "iPhone", weight: 700, textCase: "none" }] },
+    ],
+  });
+  assert.deepEqual(frame.children.slice(0, 5).map((t) => t.textCase), ["ORIGINAL", "ORIGINAL", "UPPER", "LOWER", "TITLE"]);
+  const spans = frame.children[5];
+  assert.equal(spans.textCase, figma.mixed);
+  assert.deepEqual([spans.getRangeTextCase(0, 4), spans.getRangeTextCase(4, 10)], ["UPPER", "ORIGINAL"]);
+  assert.equal(spans.characters, "New iPhone", "the characters stay as typed");
+  assert.equal(figma._test.undoDepth(), 1, "one undo step");
+
+  for (const [spec, expected] of [
+    [{ type: "text", text: "a", textCase: "uppercase" }, /spec\.children\[0\]\.textCase: must be one of "none", "upper", "lower", "title", got "uppercase"/],
+    [{ type: "text", spans: [{ text: "a", textCase: "UPPER" }] }, /spec\.children\[0\]\.spans\[0\]\.textCase: must be one of/],
+    [{ type: "text", text: "a", textTransform: "upper" }, /textTransform: unknown property for a text \(did you mean "textCase"\?\)/],
+    [{ type: "rect", width: 4, height: 4, textCase: "upper" }, /textCase: unknown property for a rect/],
+  ]) {
+    await refused("build_design", { spec: { type: "frame", children: [spec] } }, expected);
+  }
+});
+
+test("update_nodes changes textCase, with every font of the text loaded first", async () => {
+  const text = await place({ type: "text", spans: [{ text: "Total " }, { text: "balance", weight: 700 }] });
+  figma._test.loadedFonts.clear();
+  await update(text, { textCase: "upper" });
+  assert.equal(text.textCase, "UPPER");
+  assert.equal(text.fontName, figma.mixed, "nothing else changed");
+  assert.equal(figma._test.undoDepth(), 2, "build + one step for the update");
+  figma.triggerUndo();
+  assert.equal(text.textCase, "ORIGINAL");
+
+  await update(text, { spans: [{ text: "Total", textCase: "title" }, { text: " due" }] });
+  assert.equal(text.textCase, figma.mixed);
+  await update(text, { textCase: "none" });
+  assert.equal(text.textCase, "ORIGINAL", "whole-node case replaces the case of its parts");
+  await refused("update_nodes", { updates: [{ nodeId: text.id, props: { textCase: "caps" } }] }, /textCase/);
+});
+
+test("textStyle brings its own text case", async (t) => {
+  await loadFonts(figma, ["Regular", "Bold"]);
+  const [caps, plain] = make(() => {
+    const style = (name, textCase) =>
+      figma._test.makeStyle("TEXT", name, { fontName: { family: "Inter", style: "Bold" }, fontSize: 12, lineHeight: { unit: "PIXELS", value: 16 }, letterSpacing: { unit: "PERCENT", value: 4 }, textCase });
+    return [style("Label/Caps", "UPPER"), style("Label/Plain", "ORIGINAL")];
+  });
+  t.after(() => make(() => [caps, plain].forEach((style) => style.remove())));
+
+  await refused(
+    "build_design",
+    { spec: { type: "text", text: "a", textStyle: "Label/Caps", textCase: "none" } },
+    /spec\.textCase: textStyle already sets the font, size, line height, letter spacing and text case; remove this or the textStyle/,
+  );
+  const label = await place({ type: "text", text: "Overview", textStyle: "Label/Caps" });
+  assert.equal(label.textCase, "UPPER");
+  await refused("update_nodes", { updates: [{ nodeId: label.id, props: { textStyle: "Label/Plain", textCase: "upper" } }] }, /props\.textCase: textStyle already sets/);
+  await update(label, { textStyle: "Label/Plain" });
+  assert.equal(label.textCase, "ORIGINAL");
+
+  // Everything that lists or exports text styles says so when one changes the case.
+  const styles = (await run("get_styles", {})).textStyles;
+  assert.deepEqual(styles.map((s) => [s.name, s.textCase]), [["Label/Caps", "UPPER"], ["Label/Plain", undefined]]);
+  const css = textOf(await server.call("export_tokens", { format: "css" }));
+  assert.match(css, /\.label-caps \{[^}]*text-transform: uppercase;\n\}/);
+  assert.equal(css.match(/text-transform/g).length, 1, "only where the case is not the default");
+  assert.match(textOf(await server.call("export_tokens", { format: "tailwind" })), /\/\* text-label-caps also needs the class "uppercase" \*\//);
+  const json = JSON.parse(textOf(await server.call("export_tokens", { format: "json" })))["Text styles"].Label;
+  assert.deepEqual([json.Caps.$value.textTransform, json.Plain.$value.textTransform], ["uppercase", undefined]);
+  assert.deepEqual((await run("audit_design_system", {})).duplicateStyles?.items ?? [], [], "two styles that differ in case are no duplicates");
+
+  // fix_design may only apply a style that changes nothing people see.
+  const typed = await place({ type: "frame", children: [{ type: "text", text: "Overview", weight: 700, size: 12, lineHeight: 16, letterSpacing: "4%" }] });
+  const fixed = await run("fix_design", { nodeId: typed.id, rules: ["unstyled-text"] });
+  assert.deepEqual(fixed.fixes.map((f) => f.change), ['Text style "Label/Plain"']);
+  assert.equal(typed.children[0].textCase, "ORIGINAL");
+});
+
+test("reading a design shows the text case", async () => {
+  const frame = await place({
+    type: "frame",
+    children: [
+      { type: "text", text: "Overview", textCase: "upper" },
+      { type: "text", text: "Overview" },
+      { type: "text", spans: [{ text: "New ", textCase: "upper" }, { text: "today" }] },
+      { type: "text", text: "all plans", textCase: "title" },
+      { type: "text", text: "Overview", textCase: "lower" },
+    ],
+  });
+  const read = await run("get_node", { nodeId: frame.id, depth: 1 });
+  assert.deepEqual(read.children.map((c) => c.textCase), ["UPPER", undefined, "mixed", "TITLE", "LOWER"]);
+
+  const { tree } = await run("get_code_context", { nodeId: frame.id });
+  const [upper, plain, mixed, title, lower] = tree.children;
+  assert.match(upper.css, /text-transform: uppercase/);
+  assert.equal(upper.text, "Overview");
+  assert.doesNotMatch(plain.css, /text-transform/);
+  assert.match(title.css, /text-transform: capitalize/);
+  assert.match(lower.css, /text-transform: lowercase/);
+  assert.doesNotMatch(mixed.css, /text-transform/);
+  assert.deepEqual(mixed.spans.map((s) => [s.text, s.textTransform]), [["New ", "uppercase"], ["today", undefined]]);
+});
+
+test("sync_copy says when a text loses the case of its parts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "figma-bridge-copy-"));
+  try {
+    const frame = await place({ type: "frame", children: [{ type: "text", spans: [{ text: "New ", textCase: "upper" }, { text: "today" }] }] });
+    const path = join(dir, "copy.json");
+    writeFileSync(path, JSON.stringify([{ id: frame.children[0].id, text: "Baru hari ini" }]));
+    const applied = await run("sync_copy", { action: "apply", path });
+    assert.match(applied.changes[0].note, /several styles in one text/);
+    assert.equal(frame.children[0].textCase, "UPPER");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("several texts that fill the same column all wrap at its width", async () => {
+  const text = "Kontrol rutin bersama dokter penyakit dalam di lantai dua gedung utama";
+  const row = await place({
+    type: "frame",
+    width: 390,
+    layout: "vertical",
+    children: [{ type: "frame", layout: "horizontal", width: "fill", height: "hug", gap: 12, children: [{ type: "rect", width: 48, height: 48 }, { type: "frame", width: "fill", height: "hug", children: [{ type: "text", text, width: "fill" }, { type: "text", text, width: "fill" }] }] }],
+  });
+  const column = row.children[0].children[1];
+  assert.equal(column.height, column.children[0].height + column.children[1].height);
+  assert.equal(row.height, column.height);
 });

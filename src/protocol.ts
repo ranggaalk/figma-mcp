@@ -1,13 +1,22 @@
 // Shared by the MCP server (Node) and the Figma plugin (Figma's sandbox).
-// Keep this file free of Node and Figma APIs: types and constants only.
+// Keep this file free of Node and Figma APIs.
 
-/** Version of the plugin this server was built with. Both sides must match. */
+/** Application version. Use PROTOCOL_VERSION for wire compatibility, including local builds. */
 export const PLUGIN_VERSION = "0.5.0";
+/**
+ * Revision 4 requires a fresh, per-command start permit after queueing. In
+ * revision 5 the plugin, not the server, refuses scripts whose view changed.
+ */
+export const PROTOCOL_VERSION = 5;
+export const UPDATE_BOTH = "Safe cancellation is unavailable. Update the MCP server and Figma plugin together and restart both before editing.";
 
 export const DEFAULT_PORT = 3055;
 
 /** Sent by the plugin right after it connects, and again when the page changes. */
 export interface PluginHello {
+  /** Stable across socket reconnects for one plugin run. Absent on legacy plugins. */
+  sessionId?: string;
+  protocolVersion?: number;
   fileName: string;
   pageName: string;
   editorType: string;
@@ -148,6 +157,21 @@ export const PLUGIN_TIMEOUT_MARGIN_MS = 2000;
 
 export type CommandName = keyof CommandParams;
 
+// New commands default to requiring a compatible peer. preview_design creates
+// temporary nodes, so it needs the same protections as a persistent edit.
+const READ_COMMANDS = [
+  "get_status", "get_document_info", "get_selection", "get_node", "get_styles", "get_components",
+  "library_snapshot", "check_design", "find_nodes", "export_node", "get_tokens", "audit_design_system",
+  "find_usages", "list_fonts", "read_copy", "get_code_context", "export_asset", "get_changes",
+] as const satisfies readonly CommandName[];
+export type ReadCommand = (typeof READ_COMMANDS)[number];
+
+export function isSafeRead(command: string, params: unknown): boolean {
+  if ((READ_COMMANDS as readonly string[]).includes(command)) return true;
+  return (command === "define_tokens" || command === "replace_usages" || command === "fix_design") &&
+    (params as { dryRun?: boolean } | undefined)?.dryRun === true;
+}
+
 export interface ExportResult {
   nodeId: string;
   name: string;
@@ -175,12 +199,29 @@ export interface PreviewResult {
 export interface CommandMessage {
   type: "command";
   id: string;
+  protocolVersion?: number;
+  /** Remaining plugin time from receipt, including its queue. Required for mutations. */
+  budgetMs?: number;
+  /** Edits only: other edits that ran, or were sent, between this one's arrival at the server and its dispatch. */
+  overlaps?: string[];
   command: string;
   params: unknown;
+}
+
+export interface CancelMessage {
+  type: "cancel";
+  id: string;
+}
+
+export interface StartMessage {
+  type: "start";
+  id: string;
+  budgetMs: number;
 }
 
 /** Messages on the WebSocket, plugin → server. */
 export type PluginMessage =
   | { type: "hello"; info: PluginHello }
+  | { type: "ready"; id: string }
   | { id: string; ok: true; result: unknown }
   | { id: string; ok: false; error: string };

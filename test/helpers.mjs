@@ -2,7 +2,10 @@
 // which talks over WebSocket to the real plugin code (plugin/code.js) running
 // against the mocked Figma API.
 
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -54,6 +57,32 @@ export async function startServer({ port, env = {} }) {
   };
 }
 
+/** The real server, fed raw lines, so a test controls every byte on stdin. */
+export async function rawServer(port) {
+  const child = spawn(process.execPath, [ROOT + "dist/server.js"], {
+    env: { ...process.env, FIGMA_BRIDGE_PORT: String(port) }, stdio: ["pipe", "pipe", "pipe"],
+  });
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  const responses = new Map();
+  let log = "";
+  child.stderr.on("data", (data) => { log += data; });
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    responses.set(message.id, message);
+  });
+  const write = (data) => new Promise((resolve) => child.stdin.write(data, resolve));
+  const reply = async (id) => {
+    for (let i = 0; i < 800 && !responses.has(id); i++) await sleep(10);
+    assert.ok(responses.has(id), "missing MCP response " + id);
+    return responses.get(id);
+  };
+  const line = (id, method, params) => JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
+  await write(line(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "raw", version: "1" } }));
+  await reply(1);
+  await write(line(undefined, "notifications/initialized", {}));
+  return { child, closed, write, reply, line, responses, log: () => log, close: () => { child.kill(); return closed; } };
+}
+
 // Origins go in `headers`, not the `origin` option: under Bun, `import "ws"`
 // gives Bun's own client, which ignores `origin` and sends no Origin header.
 
@@ -74,10 +103,14 @@ export function tryConnect(port, origin) {
  * Runs plugin/code.js against a mocked `figma` and connects it the way
  * ui.html does. Retries until the server is listening.
  */
-export async function connectPlugin({ port, figma = createMockFigma(), origin = "null", helloVersion } = {}) {
+export async function connectPlugin({ port, figma = createMockFigma(), origin = "null", helloVersion, clock = Date } = {}) {
   const code = readFileSync(ROOT + "plugin/code.js", "utf8");
-  new Function("figma", "__html__", code)(figma, "");
+  new Function("figma", "__html__", "Date", code)(figma, "", clock);
+  return attachSocket(port, figma, origin, helloVersion);
+}
 
+/** Reconnecting the iframe's socket keeps the main plugin thread alive. */
+async function attachSocket(port, figma, origin, helloVersion) {
   for (let attempt = 0; attempt < 50; attempt++) {
     const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Origin: origin } });
     const opened = await new Promise((resolve) => {
@@ -95,12 +128,13 @@ export async function connectPlugin({ port, figma = createMockFigma(), origin = 
       ws.send(JSON.stringify(payload));
     };
     ws.on("message", (data) => figma.ui.onmessage(JSON.parse(data.toString())));
-    figma.ui.onmessage({ type: "ws-open" });
+    figma.ui.onmessage({ type: "ws-open", startPermits: true });
     figma.ui.onmessage({ type: "visibility", hidden: false });
     await sleep(50);
     return {
       ws,
       figma,
+      reconnect: () => attachSocket(port, figma, origin, helloVersion),
       setHidden: (hidden) => figma.ui.onmessage({ type: "visibility", hidden }),
       close: () =>
         new Promise((resolve) => {

@@ -23,6 +23,9 @@ const DEFAULT_FONTS = [
   ["Roboto", "Bold"],
 ];
 
+const STROKE_SIDES = ["strokeTopWeight", "strokeRightWeight", "strokeBottomWeight", "strokeLeftWeight"];
+const TEXT_CASES = ["ORIGINAL", "UPPER", "LOWER", "TITLE", "SMALL_CAPS", "SMALL_CAPS_FORCED"];
+
 const fontKey = (font) => `${font.family}|${font.style}`;
 const clone = (value) => (value === null || typeof value !== "object" ? value : structuredClone(value));
 const SOLID = (r, g, b) => ({ type: "SOLID", visible: true, opacity: 1, blendMode: "NORMAL", color: { r, g, b } });
@@ -127,9 +130,14 @@ export function createMockFigma(options = {}) {
 
   function set(node, key, value) {
     const old = node._p[key];
+    // Only direct paint edits count as overrides, not paints copied during instantiation.
+    const override = (key === "fills" || key === "strokes") && (node.type === "INSTANCE" || insideInstance(node));
+    const previous = node._paintOverrides;
+    if (override) node._paintOverrides = { ...previous, [key]: true };
     node._p[key] = value;
     record(() => {
       node._p[key] = old;
+      if (override) node._paintOverrides = previous;
     });
   }
 
@@ -360,6 +368,10 @@ export function createMockFigma(options = {}) {
       }
       const effects = (this._p.effects ?? []).flatMap((effect) => Object.values(effect.boundVariables ?? {}));
       if (effects.length) out.effects = effects;
+      if (this.type === "TEXT" && this._rangeFills.length) {
+        const aliases = this.getStyledTextSegments(["fills"]).flatMap((s) => s.fills.map((p) => p.boundVariables?.color).filter(Boolean));
+        if (aliases.length) out.textRangeFills = aliases;
+      }
       // Observed in Figma: text fields hold a list, one per differently bound range.
       for (const [key, alias] of Object.entries(this._p.textBound ?? {})) out[key] = [alias];
       return out;
@@ -374,8 +386,8 @@ export function createMockFigma(options = {}) {
       const v = variables.get(variable.id);
       if (!v) throw new Error(`in setBoundVariable: variable ${variable.id} not found`);
       if (v.resolvedType !== "FLOAT") throw new Error(`in setBoundVariable: field "${field}" needs a FLOAT variable, got ${v.resolvedType}`);
-      if (!(field in this) && !field.endsWith("Radius")) throw new Error(`in setBoundVariable: node does not have field "${field}"`);
-      const value = Object.values(v.valuesByMode)[0];
+      if (!(field in this)) throw new Error(`in setBoundVariable: node does not have field "${field}"`);
+      const value = resolveFor(v, this);
       if (field.startsWith("padding") || ["itemSpacing", "counterAxisSpacing", "gridColumnGap", "gridRowGap"].includes(field)) set(this, field, value);
       else if (field.endsWith("Radius")) set(this, field, value);
       set(this, "bound", { ...(this._p.bound ?? {}), [field]: { type: "VARIABLE_ALIAS", id: v.id } });
@@ -398,8 +410,11 @@ export function createMockFigma(options = {}) {
     },
     rescale(scale) {
       if (!(scale >= 0.01)) throw new Error("in rescale: scale must be >= 0.01");
+      if (insideInstance(this)) throw new Error("in rescale: This property cannot be overridden in an instance");
       set(this, "w", this.width * scale);
       set(this, "h", this.height * scale);
+      // Like the Scale tool: lines get thinner and thicker with the drawing.
+      for (const key of ["strokeWeight", ...STROKE_SIDES]) if (typeof this._p[key] === "number") set(this, key, this._p[key] * scale);
       for (const child of this._children ?? []) {
         set(child, "x", child._p.x * scale);
         set(child, "y", child._p.y * scale);
@@ -534,8 +549,23 @@ export function createMockFigma(options = {}) {
   }));
 
   const GeometryProto = Object.create(SceneProto);
-  accessors(GeometryProto, ["strokeWeight", "strokeAlign"]);
+  accessors(GeometryProto, ["strokeAlign"]);
+  const strokeNumber = (value, where) => {
+    if (typeof value !== "number" || !(value >= 0)) throw new Error(`in ${where}: Expected a number >= 0, received ${String(value)}`);
+    return value;
+  };
   Object.defineProperties(GeometryProto, Object.getOwnPropertyDescriptors({
+    get strokeWeight() {
+      const sides = STROKE_SIDES.map((side) => this._p[side] ?? this._p.strokeWeight);
+      return sides.every((weight) => weight === sides[0]) ? sides[0] : mixed;
+    },
+    set strokeWeight(value) {
+      // Only for test setup: real Figma has a mixed weight when the sides differ, and never takes one.
+      if (value === mixed && replaying) return set(this, "strokeTopWeight", this._p.strokeWeight + 1);
+      strokeNumber(value, "set_strokeWeight");
+      for (const side of STROKE_SIDES) if (this._p[side] !== undefined) set(this, side, undefined);
+      set(this, "strokeWeight", value);
+    },
     get fills() {
       if (this.type === "TEXT" && this._rangeFills.length > 0) return mixed;
       return clone(this._p.fills);
@@ -574,6 +604,21 @@ export function createMockFigma(options = {}) {
     },
   }));
 
+  /** Rectangles and frames can have another weight on each side. */
+  const SideStrokesMixin = {};
+  for (const side of STROKE_SIDES) {
+    Object.defineProperty(SideStrokesMixin, side, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return this._p[side] ?? this._p.strokeWeight;
+      },
+      set(value) {
+        set(this, side, strokeNumber(value, `set_${side}`));
+      },
+    });
+  }
+
   const CornerMixin = {};
   accessors(CornerMixin, ["topLeftRadius", "topRightRadius", "bottomRightRadius", "bottomLeftRadius"]);
   Object.defineProperties(CornerMixin, Object.getOwnPropertyDescriptors({
@@ -589,6 +634,7 @@ export function createMockFigma(options = {}) {
   const FrameProto = Object.create(GeometryProto);
   Object.defineProperties(FrameProto, Object.getOwnPropertyDescriptors(ChildrenMixin));
   Object.defineProperties(FrameProto, Object.getOwnPropertyDescriptors(CornerMixin));
+  Object.defineProperties(FrameProto, Object.getOwnPropertyDescriptors(SideStrokesMixin));
   accessors(FrameProto, [
     "layoutWrap",
     "itemSpacing",
@@ -691,8 +737,12 @@ export function createMockFigma(options = {}) {
 
   const RectProto = Object.create(GeometryProto);
   Object.defineProperties(RectProto, Object.getOwnPropertyDescriptors(CornerMixin));
+  Object.defineProperties(RectProto, Object.getOwnPropertyDescriptors(SideStrokesMixin));
   const EllipseProto = Object.create(GeometryProto);
   const VectorProto = Object.create(GeometryProto);
+  // A group has no paints or strokes of its own.
+  const GroupProto = Object.create(SceneProto);
+  Object.defineProperties(GroupProto, Object.getOwnPropertyDescriptors(ChildrenMixin));
 
   // Components
   const ComponentProto = Object.create(FrameProto);
@@ -777,6 +827,11 @@ export function createMockFigma(options = {}) {
 
   const InstanceProto = Object.create(FrameProto);
   Object.defineProperties(InstanceProto, Object.getOwnPropertyDescriptors({
+    get overrides() {
+      return [this, ...this.findAll()].filter((node) => node._paintOverrides).map((node) => ({
+        id: node.id, overriddenFields: Object.keys(node._paintOverrides),
+      }));
+    },
     async getMainComponentAsync() {
       return this._p.main;
     },
@@ -857,6 +912,19 @@ export function createMockFigma(options = {}) {
     }
   }
 
+  const caseAt = (node, i) => node._rangeCases.findLast((r) => r.start <= i && r.end > i)?.value ?? node._p.textCase;
+  const textCase = (value, where) => {
+    if (!TEXT_CASES.includes(value)) throw new Error(`in ${where}: Invalid enum value. Expected ${TEXT_CASES.join(" | ")}, received ${String(value)}`);
+    return value;
+  };
+  function setCaseRanges(node, ranges) {
+    const old = node._rangeCases;
+    node._rangeCases = ranges;
+    record(() => {
+      node._rangeCases = old;
+    });
+  }
+
   const TextProto = Object.create(GeometryProto);
   Object.defineProperties(TextProto, Object.getOwnPropertyDescriptors({
     get characters() {
@@ -871,6 +939,8 @@ export function createMockFigma(options = {}) {
       record(() => {
         this._charFonts = old;
       });
+      // New text takes the style of the first letter, its case included.
+      if (this._rangeCases.length) this.textCase = caseAt(this, 0);
       // Observed in Figma: the text of an instance and its text property are one thing.
       const property = this._p.propRefs?.characters;
       if (property) {
@@ -885,6 +955,7 @@ export function createMockFigma(options = {}) {
         fontSize: this._rangeSizes.findLast((r) => r.start <= i && r.end > i)?.size ?? this._p.fontSize,
         fills: clone(this._rangeFills.findLast((r) => r.start <= i && r.end > i)?.paints ?? this._p.fills),
         textDecoration: this._p.textDecoration,
+        textCase: caseAt(this, i),
         textStyleId: this.textStyleId,
         fillStyleId: this.fillStyleId,
         boundVariables: clone(this._p.textBound ?? {}),
@@ -948,6 +1019,23 @@ export function createMockFigma(options = {}) {
       requireTextFonts(this, "set_textDecoration");
       set(this, "textDecoration", value);
     },
+    get textCase() {
+      const cases = new Set(Array.from(this._p.characters, (_, i) => caseAt(this, i)));
+      return cases.size > 1 ? mixed : cases.size ? [...cases][0] : this._p.textCase;
+    },
+    set textCase(value) {
+      requireTextFonts(this, "set_textCase");
+      setCaseRanges(this, []);
+      set(this, "textCase", textCase(value, "set_textCase"));
+    },
+    getRangeTextCase(start, end) {
+      const cases = new Set(Array.from({ length: end - start }, (_, i) => caseAt(this, start + i)));
+      return cases.size > 1 ? mixed : [...cases][0];
+    },
+    setRangeTextCase(start, end, value) {
+      requireTextFonts(this, "setRangeTextCase");
+      setCaseRanges(this, [...this._rangeCases, { start, end, value: textCase(value, "setRangeTextCase") }]);
+    },
     get textAlignHorizontal() {
       return this._p.textAlignHorizontal;
     },
@@ -985,6 +1073,7 @@ export function createMockFigma(options = {}) {
       set(this, "fontSize", style.fontSize);
       set(this, "lineHeight", clone(style.lineHeight));
       set(this, "letterSpacing", clone(style.letterSpacing));
+      this.textCase = style.textCase;
       set(this, "textStyleId", id);
     },
     get hasMissingFont() {
@@ -1157,6 +1246,7 @@ export function createMockFigma(options = {}) {
       textAlignHorizontal: "LEFT",
       textAutoResize: "WIDTH_AND_HEIGHT",
       textDecoration: "NONE",
+      textCase: "ORIGINAL",
       textStyleId: "",
       sizingH: "HUG",
       sizingV: "HUG",
@@ -1164,6 +1254,7 @@ export function createMockFigma(options = {}) {
     node._charFonts = [];
     node._rangeFills = [];
     node._rangeSizes = [];
+    node._rangeCases = [];
     return created(onPage(node));
   }
 
@@ -1193,6 +1284,7 @@ export function createMockFigma(options = {}) {
       copy._charFonts = clone(source._charFonts);
       copy._rangeFills = clone(source._rangeFills);
       copy._rangeSizes = clone(source._rangeSizes);
+      copy._rangeCases = clone(source._rangeCases);
     }
     if (source._children) {
       copy._children = [];
@@ -1425,7 +1517,8 @@ export function createMockFigma(options = {}) {
     const stored = axis === "h" ? node._p.w : node._p.h;
     const parent = node._parent;
     if (sizing === "FILL" && parent && isAutoLayout(parent) && !guard.has(parent)) {
-      guard.add(node);
+      // Only for what is measured from here: a sibling has to find the parent's size too.
+      guard = new Set(guard).add(node);
       if (parent._p.layoutMode === "GRID") {
         const cell = gridCell(node);
         const { sizes, gap } = gridTracks(parent, axis, guard);
@@ -1590,6 +1683,7 @@ export function createMockFigma(options = {}) {
       name,
       remote: props.remote === true,
       description: "",
+      ...(type === "TEXT" ? { textCase: "ORIGINAL" } : {}),
       ...props,
       async getPublishStatusAsync() {
         return props.publishStatus ?? "UNPUBLISHED";
@@ -1606,7 +1700,7 @@ export function createMockFigma(options = {}) {
         unregister(styles, this);
       },
     };
-    const needsFont = ["fontName", "fontSize", "lineHeight", "letterSpacing"];
+    const needsFont = ["fontName", "fontSize", "lineHeight", "letterSpacing", "textCase"];
     return register(
       styles,
       undoable(style, (target, key, value) => {
@@ -1811,13 +1905,32 @@ export function createMockFigma(options = {}) {
       const height = Number(/height="([\d.]+)"/.exec(svg)?.[1] ?? 24);
       frame._p.w = width;
       frame._p.h = height;
-      const vector = makeNode(VectorProto, "VECTOR", { name: "Vector" });
-      initGeometry(vector, /fill="none"/.test(svg) ? [] : [SOLID(0, 0, 0)]);
-      if (/stroke="(#|currentColor)/.test(svg)) vector._p.strokes = [SOLID(0, 0, 0)];
-      vector._p.w = width;
-      vector._p.h = height;
-      frame._children.push(vector);
-      vector._parent = frame;
+      // One layer per shape and a group per <g>, with the paints and line weights they inherit.
+      const open = [{ parent: frame, fill: "#000", stroke: "none", weight: 1 }];
+      const add = (parent, node) => {
+        Object.assign(node._p, { w: width, h: height });
+        parent._children.push(node);
+        node._parent = parent;
+        return node;
+      };
+      for (const [tag, close, name] of svg.matchAll(/<(\/?)([a-z]+)\b[^>]*>/gi)) {
+        const outer = open.at(-1);
+        const attribute = (key, inherited) => new RegExp(`\\s${key}="([^"]*)"`).exec(tag)?.[1] ?? inherited;
+        const style = { fill: attribute("fill", outer.fill), stroke: attribute("stroke", outer.stroke), weight: Number(attribute("stroke-width", outer.weight)) };
+        if (name === "svg" || name === "g") {
+          if (close) open.pop();
+          else if (name === "svg") open.push({ parent: frame, ...style });
+          else if (!tag.endsWith("/>")) {
+            const group = add(outer.parent, makeNode(GroupProto, "GROUP", { name: "Group" }));
+            group._children = [];
+            open.push({ parent: group, ...style });
+          }
+        } else if (["path", "circle", "ellipse", "rect", "line", "polyline", "polygon"].includes(name) && !close) {
+          const vector = add(outer.parent, makeNode(VectorProto, "VECTOR", { name: "Vector" }));
+          initGeometry(vector, style.fill === "none" ? [] : [SOLID(0, 0, 0)]);
+          Object.assign(vector._p, { strokes: style.stroke === "none" ? [] : [SOLID(0, 0, 0)], strokeWeight: style.weight, strokeAlign: "CENTER" });
+        }
+      }
       return frame;
     },
     createImage(bytes) {

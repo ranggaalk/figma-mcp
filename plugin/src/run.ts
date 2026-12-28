@@ -1,6 +1,15 @@
-// Stopping the work of a call that failed or timed out.
+// Stopping outstanding work when a call finishes, fails or times out.
+
+import { selectionTurn } from "./view";
 
 type Callback = (...args: any[]) => unknown;
+
+const nativeThen = Promise.prototype.then;
+
+/** Calls back once a promise resolves or rejects, also when the run that made it has been stopped. */
+export function whenSettled(promise: Promise<unknown>, callback: () => void): void {
+  nativeThen.call(promise, callback, callback);
+}
 
 /**
  * JavaScript cannot be interrupted from outside: after a call is rolled back,
@@ -21,7 +30,33 @@ type Callback = (...args: any[]) => unknown;
  * taken back, and listeners added with `figma.on` stay registered.
  */
 export class Run {
+  constructor(private readonly documentEdit: boolean) {}
+
   private stopped = false;
+  private static current?: Run;
+  private writes = new Set<Promise<void>>();
+
+  // Track the original native promise. Helpers in parallel script branches
+  // can start more than one setter before the first one settles.
+  static async write(promise: Promise<void>): Promise<void> {
+    const run = Run.current;
+    run?.writes.add(promise);
+    try {
+      await promise;
+    } finally {
+      run?.writes.delete(promise);
+    }
+  }
+
+  get pendingWrites(): number {
+    return this.writes.size;
+  }
+
+  // Register these handlers outside within(), so stopping JS continuations
+  // cannot suppress the release of the lock on fulfilment or rejection.
+  async drainWrites(): Promise<void> {
+    await Promise.all(Array.from(this.writes, (write) => write.catch(() => undefined)));
+  }
 
   stop(): void {
     this.stopped = true;
@@ -29,6 +64,8 @@ export class Run {
 
   /** Runs `work` now; whatever it waits for belongs to this run. */
   within<T>(work: () => T): T {
+    const previous = Run.current;
+    Run.current = this;
     const { then } = Promise.prototype;
     const { setTimeout, setInterval } = globalThis;
     const guard = (callback: unknown) => this.guard(callback);
@@ -43,8 +80,9 @@ export class Run {
       return id;
     }) as typeof setInterval;
     try {
-      return work();
+      return this.documentEdit ? selectionTurn(work) : work();
     } finally {
+      Run.current = previous;
       Promise.prototype.then = then;
       globalThis.setTimeout = setTimeout;
       globalThis.setInterval = setInterval;

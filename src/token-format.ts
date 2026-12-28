@@ -31,7 +31,7 @@ export interface TokenData {
   fileName: string;
   collections: Array<{ name: string; defaultMode: string; modes: string[]; variables: TokenVariable[] }>;
   paintStyles: Array<{ name: string; description?: string; color?: string; alias?: { name: string; collection?: string } }>;
-  textStyles: Array<{ name: string; description?: string; family: string; fontStyle: string; weight?: number; italic: boolean; size: number; lineHeight: Length; letterSpacing: Length }>;
+  textStyles: Array<{ name: string; description?: string; family: string; fontStyle: string; weight?: number; italic: boolean; size: number; lineHeight: Length; letterSpacing: Length; textCase?: string }>;
   effectStyles: Array<{ name: string; description?: string; effects: Effect[] }>;
 }
 
@@ -57,6 +57,9 @@ function isUnitless(variable: TokenVariable): boolean {
 const letterSpacing = (value: Length) => (!value.value ? undefined : value.unit === "PERCENT" ? `${round(value.value / 100)}em` : px(value.value));
 const lineHeight = (value: Length) => (value.unit === "AUTO" || value.value === undefined ? "normal" : value.unit === "PERCENT" ? String(round(value.value / 100)) : px(value.value));
 
+/** Figma's text case as CSS text-transform (and as the Tailwind class of the same name). */
+const TEXT_TRANSFORM: Record<string, string> = { UPPER: "uppercase", LOWER: "lowercase", TITLE: "capitalize" };
+
 function shadow(effects: Effect[]): string | undefined {
   const parts = effects
     .filter((effect) => effect.visible !== false && (effect.type === "DROP_SHADOW" || effect.type === "INNER_SHADOW"))
@@ -70,13 +73,21 @@ class Names {
 
   constructor(data: TokenData, tailwind: boolean) {
     const owners = new Map<string, number>();
+    const assigned = new Map<string, string>();
     const plain = (variable: TokenVariable) => customName(variable) ?? (tailwind ? tailwindName(variable) : kebab(variable.name));
     for (const collection of data.collections) for (const variable of collection.variables) owners.set(plain(variable), (owners.get(plain(variable)) ?? 0) + 1);
     for (const collection of data.collections) {
       for (const variable of collection.variables) {
         const name = plain(variable);
         const shared = (owners.get(name) ?? 0) > 1 && !customName(variable);
-        this.byToken.set(`${collection.name}\n${variable.name}`, shared ? `${name}-${kebab(collection.name)}` : name);
+        const cssName = shared ? `${name}-${kebab(collection.name)}` : name;
+        const source = `${collection.name}/${variable.name}`;
+        const previous = assigned.get(cssName);
+        if (previous !== undefined) {
+          throw new Error(`"${previous}" and "${source}" both export as --${cssName}. Rename one or give it a unique web code name in Figma.`);
+        }
+        assigned.set(cssName, source);
+        this.byToken.set(`${collection.name}\n${variable.name}`, cssName);
       }
     }
   }
@@ -153,10 +164,13 @@ function toCss(data: TokenData, options: FormatOptions): string {
     for (const style of data.textStyles) {
       const name = kebab(style.name);
       const spacing = letterSpacing(style.letterSpacing);
+      const transform = TEXT_TRANSFORM[style.textCase ?? ""];
       if (tailwind) {
         extra.push(`--text-${name}: ${px(style.size)};`, `--text-${name}--line-height: ${lineHeight(style.lineHeight)};`);
         if (style.weight) extra.push(`--text-${name}--font-weight: ${style.weight};`);
         if (spacing) extra.push(`--text-${name}--letter-spacing: ${spacing};`);
+        // Font size variables cannot carry it in Tailwind.
+        if (transform) extra.push(`/* text-${name} also needs the class "${transform}" */`);
         continue;
       }
       classes.push(
@@ -167,13 +181,15 @@ function toCss(data: TokenData, options: FormatOptions): string {
           ...(style.italic ? ["font-style: italic;"] : []),
           `line-height: ${lineHeight(style.lineHeight)};`,
           ...(spacing ? [`letter-spacing: ${spacing};`] : []),
+          ...(transform ? [`text-transform: ${transform};`] : []),
         ]),
       );
     }
     if (extra.length) base.push(...(base.length ? [""] : []), "/* Styles */", ...extra);
   }
 
-  const parts = [`/* ${GENERATED_MARK} (${data.fileName.replace(/\*\//g, "")}). Change the tokens in Figma and export again. */\n`];
+  const fileName = data.fileName.replace(/\*\//g, "").replace(/[\r\n]/g, " ");
+  const parts = [`/* ${GENERATED_MARK} (${fileName}). Change the tokens in Figma and export again. */\n`];
   if (tailwind) parts.push('/* Tailwind CSS v4: import this file after @import "tailwindcss"; */\n');
   parts.push(block(tailwind ? "@theme" : ":root", base));
   for (const [mode, lines] of modes) parts.push(block(options.modeSelector.replaceAll("{mode}", kebab(mode)), lines));
@@ -222,6 +238,7 @@ function toJson(data: TokenData, options: FormatOptions): string {
         lineHeight: style.lineHeight.unit === "PIXELS" ? { value: round(style.lineHeight.value ?? 0), unit: "px" } : lineHeight(style.lineHeight),
         letterSpacing: letterSpacing(style.letterSpacing) ?? "0",
         ...(style.italic ? { fontStyle: "italic" } : {}),
+        ...(TEXT_TRANSFORM[style.textCase ?? ""] ? { textTransform: TEXT_TRANSFORM[style.textCase ?? ""] } : {}),
       };
       put(["Text styles", ...style.name.split("/")], { $type: "typography", $value, ...describe(style) });
     }

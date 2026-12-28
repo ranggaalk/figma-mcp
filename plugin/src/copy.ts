@@ -34,19 +34,21 @@ export async function readCopy(params: CommandParams["read_copy"]): Promise<Json
   return { root: { id: root.id, name: root.name }, texts, hidden };
 }
 
-export async function applyCopy(params: CommandParams["apply_copy"]): Promise<{ json: Json; touched: SceneNode[] }> {
+export async function applyCopy(params: CommandParams["apply_copy"], selection: () => string | undefined, beginWrite: () => void): Promise<{ json: Json; touched: SceneNode[] }> {
   let root: SceneNode | undefined;
   const copyOf: Record<string, TextNode> = {};
   if (params.copyName) {
     let rootId = params.rootId;
-    if (!rootId) {
+    if (rootId === undefined) {
       // A CSV does not say which frame it came from, but its first text does.
       const first = params.entries[0] && (await figma.getNodeByIdAsync(params.entries[0].id));
-      if (first && first.type === "TEXT") rootId = topLevelOf(first).id;
+      rootId = first?.type === "TEXT" ? topLevelOf(first).id : selection();
     }
+    if (!rootId) throw new Error("Pass the nodeId of the frame the texts came from.");
     const source = await targetNode(rootId, "the frame the texts came from");
     const parent = source.parent as BaseNode & ChildrenMixin;
     const spot = parent.type === "PAGE" ? freeSpot(parent as PageNode) : undefined;
+    beginWrite();
     root = await cloneInto(source, parent, parent.type === "PAGE" ? undefined : parent.children.indexOf(source) + 1);
     root.name = params.copyName;
     if (spot) Object.assign(root, spot);
@@ -76,8 +78,10 @@ export async function applyCopy(params: CommandParams["apply_copy"]): Promise<{ 
       conflicts.push({ id: node.id, layer: entry.layer, inFigma: current, inFile: entry.text });
       continue;
     }
+    // Keep a failed deadline or undo boundary outside the per-text catch.
+    beginWrite();
     try {
-      const mixedStyles = node.fontName === figma.mixed || node.fontSize === figma.mixed || node.fills === figma.mixed;
+      const mixedStyles = node.fontName === figma.mixed || node.fontSize === figma.mixed || node.fills === figma.mixed || node.textCase === figma.mixed;
       await loadFonts(fontsOfTextNode(node));
       node.characters = entry.text;
       const item: Json = { id: node.id, layer: entry.layer, from: current.slice(0, 80), to: entry.text.slice(0, 80) };

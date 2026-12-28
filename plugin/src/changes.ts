@@ -89,6 +89,10 @@ function record(id: string, type: string, kind: "CREATE" | "DELETE" | "PROPERTY_
     }
     entry = entries[id] = { id, type, change: "changed", properties: {}, remote };
     order.push(id);
+  } else {
+    // A read may still be resolving node ids. Keep its snapshot intact so
+    // consuming the old value cannot erase an edit that arrived during it.
+    entry = entries[id] = { ...entry, properties: { ...entry.properties } };
   }
   entry.remote = remote;
   if (kind === "CREATE") entry.change = "created";
@@ -127,13 +131,15 @@ function currentValues(node: SceneNode, properties: string[]): Json | undefined 
 export async function getChanges(params: CommandParams["get_changes"]): Promise<Json> {
   const list: Json[] = [];
   let insideNew = 0;
-  for (const id of order) {
-    const entry = entries[id];
+  const snapshot = { ...entries };
+  const ids = order.slice();
+  for (const id of ids) {
+    const entry = snapshot[id];
     const node = entry.change === "deleted" ? null : ((await figma.getNodeByIdAsync(id)) as SceneNode | null);
     // Undo can remove a layer without Figma saying so.
     if (!node && entry.change !== "deleted") continue;
     // A pasted screen reports every layer in it; the topmost one says enough.
-    if (node && node.parent && entries[node.parent.id] && entries[node.parent.id].change === "created" && entry.change === "created") {
+    if (node && node.parent && snapshot[node.parent.id]?.change === "created" && entry.change === "created") {
       insideNew++;
       continue;
     }
@@ -164,10 +170,13 @@ export async function getChanges(params: CommandParams["get_changes"]): Promise<
   if (insideNew) out.note = `${insideNew} layer(s) inside newly created ones are not listed separately.`;
   if (dropped) out.dropped = `${dropped} more changed layers were not recorded (limit ${MAX_TRACKED}).`;
   if (!params.keep) {
-    entries = {};
-    order = [];
+    const pending = new Set(list.slice(limit).map((item) => item.nodeId));
+    for (const id of ids) {
+      if (entries[id] === snapshot[id] && !pending.has(id)) delete entries[id];
+    }
+    order = order.filter((id) => entries[id]);
     dropped = 0;
-    since = Date.now();
+    if (!order.length) since = Date.now();
   }
   return out;
 }

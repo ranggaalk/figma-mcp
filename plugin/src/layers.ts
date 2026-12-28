@@ -102,7 +102,7 @@ async function destinationOf(op: Operation, node: SceneNode, path: string): Prom
     const key = op.before ? "before" : "after";
     if (!sibling || !sibling.parent) fail(`${path}.${key}`, `no node with id "${beside}" exists in this file`);
     if (sibling === node) fail(`${path}.${key}`, "is the layer itself");
-    if (instanceAround(sibling)) fail(`${path}.${key}`, "is inside an instance; layers can only be added to its main component");
+    if (instanceAround(sibling)) fail(`${path}.${key}`, INSIDE_INSTANCE);
     const parent = sibling.parent as Container;
     // Counted without the moving layer, which leaves its old place first.
     const siblings = parent.children.filter((child) => child !== node || op.action === "copy");
@@ -114,7 +114,7 @@ async function destinationOf(op: Operation, node: SceneNode, path: string): Prom
     return { parent: current, index: op.index };
   }
   const parent = await resolveParent(op.parentId, `${path}.parentId`);
-  if (instanceAround(parent)) fail(`${path}.parentId`, "is inside an instance; layers can only be added to its main component");
+  if (instanceAround(parent)) fail(`${path}.parentId`, INSIDE_INSTANCE);
   for (let up: BaseNode | null = parent; up; up = up.parent) {
     if (up === node && op.action === "move") fail(`${path}.parentId`, "is inside the layer that is being moved");
   }
@@ -122,26 +122,115 @@ async function destinationOf(op: Operation, node: SceneNode, path: string): Prom
 }
 
 const hasLayout = (node: BaseNode) => "layoutMode" in node && (node as FrameNode).layoutMode !== "NONE";
+/** Whether auto layout decides where this layer goes in that parent. */
+const isPositioned = (layer: SceneNode, parent: BaseNode) =>
+  hasLayout(parent) && (layer as SceneNode & { layoutPositioning?: string }).layoutPositioning !== "ABSOLUTE";
 
-/** Components lose their link to every instance when deleted, so that has to be meant. */
-async function requireUnused(node: SceneNode, path: string): Promise<void> {
+const INSIDE_INSTANCE = "is inside an instance; layers can only be added to its main component";
+const NAMELESS_VARIANT = 'a copy inside a component set needs its own variant name, such as "Kind=Danger, Size=M"';
+const POSITIONED = "x and y do not apply here: the parent has auto layout, which positions its layers";
+
+function requireOwnLayer(layer: SceneNode, op: Operation, path: string): void {
+  const around = instanceAround(layer);
+  if (!around) return;
+  if (op.action === "copy") {
+    if (!op.parentId && !op.before && !op.after) fail(path, `"${layer.name}" is inside the instance "${around.name}" (${around.id}), where nothing can be added. Pass parentId, before or after to put the copy elsewhere`);
+  } else {
+    fail(`${path}.nodeId`, `"${layer.name}" is inside the instance "${around.name}" (${around.id}). Change its main component, or hide it with update_nodes { "visible": false }`);
+  }
+}
+
+/** Whether a node, or something it is in, meets a condition. `parentOf` can give another parent than the present one. */
+export function isInside(node: BaseNode, found: (up: BaseNode) => boolean, parentOf = (up: BaseNode) => up.parent as BaseNode | null): boolean {
+  for (let up: BaseNode | null = node; up; up = parentOf(up)) if (found(up)) return true;
+  return false;
+}
+
+function componentsIn(node: SceneNode): ComponentNode[] {
   const components: ComponentNode[] = [];
   walk(node, (n) => {
     if (n.type === "COMPONENT") components.push(n);
   });
+  return components;
+}
+
+/**
+ * Components lose their link to every instance when deleted, so that has to be meant.
+ * `isGoing` tells which instances are removed by the same call, those in `node` included.
+ */
+export async function requireUnused(
+  node: SceneNode,
+  path: string,
+  isGoing = (instance: BaseNode) => isInside(instance, (up) => up.id === node.id),
+  advice = ", or pass evenIfUsed: true",
+  components = componentsIn(node),
+): Promise<void> {
   if (!components.length) return;
   await ensureAllPagesLoaded();
   for (const component of components) {
-    const instances = (await component.getInstancesAsync()).filter((instance) => {
-      for (let up: BaseNode | null = instance; up; up = up.parent) if (up === node) return false;
-      return true;
-    });
+    const instances = (await component.getInstancesAsync()).filter((instance) => !isGoing(instance));
     if (instances.length) {
       fail(
         path,
         `component "${component.name}" still has ${instances.length} instance(s), which would lose their main component. ` +
-          "Swap them first with replace_usages, or pass evenIfUsed: true",
+          "Swap them first with replace_usages" + advice,
       );
+    }
+  }
+}
+
+/**
+ * Follows a batch on paper, with the parents each layer will have by then, so
+ * that a mistake in a later operation is found before the first one is applied.
+ * Everything is checked again at its turn, because the user can interfere.
+ * Compares ids: Figma does not promise one object per node.
+ */
+async function rehearse(operations: Operation[], sources: SceneNode[]): Promise<void> {
+  const parents = new Map<string, BaseNode>();
+  const deleted = new Set<string>();
+  /** Components in layers that were moved: a later delete may take them along, or no longer. */
+  const moved: ComponentNode[] = [];
+  const parentOf = (node: BaseNode) => parents.get(node.id) || node.parent;
+  const isDeleted = (node: BaseNode) => isInside(node, (up) => deleted.has(up.id), parentOf);
+  for (let i = 0; i < operations.length; i++) {
+    const op = operations[i];
+    const path = `operations[${i}]`;
+    const layer = sources[i];
+    if (isDeleted(layer)) fail(`${path}.nodeId`, `layer "${op.nodeId}" has been removed by an earlier operation`);
+    requireOwnLayer(layer, op, path);
+    if (op.action === "delete") {
+      const seen = new Set<string>();
+      const going = [...componentsIn(layer), ...moved].filter((component) => {
+        if (seen.has(component.id)) return false;
+        seen.add(component.id);
+        return !isDeleted(component) && isInside(component, (up) => up.id === layer.id, parentOf);
+      });
+      deleted.add(layer.id);
+      // A single operation gets this check at its turn, before it writes.
+      if (operations.length > 1 && !op.evenIfUsed) await requireUnused(layer, path, isDeleted, undefined, going);
+      continue;
+    }
+    const key = op.before ? "before" : op.after ? "after" : "parentId";
+    const id = op[key];
+    let parent = parentOf(layer) as Container;
+    if (id !== undefined) {
+      const named = await figma.getNodeByIdAsync(id);
+      if (!named) fail(`${path}.${key}`, `no node with id "${id}" exists in this file`);
+      if (isDeleted(named)) fail(`${path}.${key}`, `layer "${id}" has been removed by an earlier operation`);
+      if (instanceAround(named)) fail(`${path}.${key}`, INSIDE_INSTANCE);
+      if (key === "parentId") parent = await resolveParent(id, `${path}.parentId`);
+      else {
+        if (named.id === layer.id) fail(`${path}.${key}`, "is the layer itself");
+        parent = parentOf(named) as Container;
+        if (!parent || parent.type === "DOCUMENT") fail(`${path}.${key}`, "is a page; pass a layer");
+      }
+      if (op.action === "move" && isInside(parent, (up) => up.id === layer.id, parentOf)) fail(`${path}.${key}`, "is inside the layer that is being moved");
+    }
+    if (op.action === "copy" && parent.type === "COMPONENT_SET" && !op.name) fail(`${path}.name`, NAMELESS_VARIANT);
+    if ((op.x !== undefined || op.y !== undefined) && isPositioned(layer, parent)) fail(path, POSITIONED);
+    if (op.action === "move") {
+      parents.set(layer.id, parent);
+      moved.push(...componentsIn(layer));
     }
   }
 }
@@ -152,25 +241,33 @@ export interface EditedLayers {
   touched: SceneNode[];
 }
 
-export async function editLayers(params: CommandParams["edit_layers"]): Promise<EditedLayers> {
+export async function editLayers(params: CommandParams["edit_layers"], beginWrite: () => void): Promise<EditedLayers> {
   const results: Json[] = [];
   const touched: SceneNode[] = [];
+  // An absent ID late in a batch must not cause an undo of earlier moves
+  // and unrelated edits. Still resolve placement against the live tree.
+  const sources: SceneNode[] = [];
   for (let i = 0; i < params.operations.length; i++) {
     const op = params.operations[i];
     const path = `operations[${i}]`;
     const node = await figma.getNodeByIdAsync(op.nodeId);
     if (!node) fail(`${path}.nodeId`, `no node with id "${op.nodeId}" exists in this file`);
     if (node.type === "PAGE" || node.type === "DOCUMENT") fail(`${path}.nodeId`, "is a page; this tool works on layers");
-    const layer = node as SceneNode;
-    const around = instanceAround(layer);
-    if (around && op.action !== "copy") {
-      fail(`${path}.nodeId`, `"${layer.name}" is inside the instance "${around.name}" (${around.id}). Change its main component, or hide it with update_nodes { "visible": false }`);
-    }
+    sources.push(node as SceneNode);
+  }
+  await rehearse(params.operations, sources);
+  for (let i = 0; i < params.operations.length; i++) {
+    const op = params.operations[i];
+    const path = `operations[${i}]`;
+    const layer = sources[i];
+    if (layer.removed) fail(`${path}.nodeId`, `layer "${op.nodeId}" has been removed`);
+    requireOwnLayer(layer, op, path);
 
     if (op.action === "delete") {
       if (!op.evenIfUsed) await requireUnused(layer, path);
       const parent = layer.parent;
       results.push({ action: "delete", nodeId: layer.id, name: layer.name });
+      beginWrite();
       layer.remove();
       if (parent && parent.type !== "PAGE" && parent.type !== "DOCUMENT") touched.push(parent as SceneNode);
       continue;
@@ -180,9 +277,8 @@ export async function editLayers(params: CommandParams["edit_layers"]): Promise<
     const { parent } = destination;
     const toPage = parent.type === "PAGE";
     const place = (moved: SceneNode, nth: number, before: { x: number; y: number } | undefined) => {
-      const free = moved as SceneNode & { layoutPositioning?: string };
-      if (hasLayout(parent) && free.layoutPositioning !== "ABSOLUTE") {
-        if (op.x !== undefined || op.y !== undefined) fail(path, "x and y do not apply here: the parent has auto layout, which positions its layers");
+      if (isPositioned(moved, parent)) {
+        if (op.x !== undefined || op.y !== undefined) fail(path, POSITIONED);
         return;
       }
       const spot = before || { x: moved.x, y: moved.y };
@@ -191,10 +287,11 @@ export async function editLayers(params: CommandParams["edit_layers"]): Promise<
     };
 
     if (op.action === "copy") {
-      if (parent.type === "COMPONENT_SET" && !op.name) fail(`${path}.name`, 'a copy inside a component set needs its own variant name, such as "Kind=Danger, Size=M"');
+      if (parent.type === "COMPONENT_SET" && !op.name) fail(`${path}.name`, NAMELESS_VARIANT);
       const ids: string[] = [];
       for (let nth = 0; nth < (op.count || 1); nth++) {
         const spot = toPage ? freeSpot(parent as PageNode) : { x: layer.x + 16 * (nth + 1), y: layer.y + 16 * (nth + 1) };
+        beginWrite();
         const copy = await cloneInto(layer, parent, destination.index === undefined ? undefined : destination.index + nth);
         if (op.name) copy.name = op.name;
         place(copy, nth, spot);
@@ -206,6 +303,7 @@ export async function editLayers(params: CommandParams["edit_layers"]): Promise<
     }
 
     const spot = toPage && layer.parent !== parent ? freeSpot(parent as PageNode) : undefined;
+    beginWrite();
     // With only x and y, the layer stays where it is in the layer order.
     if (parent !== layer.parent || destination.index !== undefined) placeAt(parent, layer, destination.index);
     if (op.name) layer.name = op.name;

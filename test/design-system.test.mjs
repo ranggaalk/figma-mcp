@@ -1,7 +1,7 @@
 // Components, instances, variables, styles, team libraries, catalogs and images.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -110,6 +110,8 @@ before(async () => {
 after(async () => {
   await plugin.close();
   await server.close();
+  rmSync(DATA_DIR, { recursive: true, force: true });
+  rmSync(FILES, { recursive: true, force: true });
 });
 
 test("get_components lists local components, variants, properties and used library components", async () => {
@@ -332,4 +334,22 @@ test("save_library_catalog makes this file's components and styles findable else
   assert.equal(styles.libraryVariables[0].library, "Design System");
   assert.equal(styles.libraryVariables[0].variables[0].name, "color/danger");
   assert.equal(styles.libraryCatalogStyles[0].library, "Test File");
+});
+
+test("save_library_catalog separates libraries that normalize to the same name", async () => {
+  const original = figma.root.name;
+  try {
+    const save = async (name) => {
+      figma.root.name = name;
+      return jsonOf(await server.call("save_library_catalog")).saved;
+    };
+    const first = await save("Brand UI");
+    const second = await save("Brand-UI");
+    assert.notEqual(first, second);
+    assert.equal(await save("Brand-UI"), second);
+    assert.equal(JSON.parse(readFileSync(first, "utf8")).library, "Brand UI");
+    assert.equal(JSON.parse(readFileSync(second, "utf8")).library, "Brand-UI");
+  } finally {
+    figma.root.name = original;
+  }
 });

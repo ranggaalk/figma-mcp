@@ -1,21 +1,60 @@
-import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomInt, randomUUID } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
-import { PLUGIN_VERSION, type CommandName, type CommandParams, type PluginHello } from "./protocol.js";
+import { z } from "zod";
+import {
+  isSafeRead, PLUGIN_TIMEOUT_MARGIN_MS, PLUGIN_VERSION, PROTOCOL_VERSION, UPDATE_BOTH,
+  type CancelMessage, type CommandMessage, type CommandName, type CommandParams, type PluginHello, type ReadCommand, type StartMessage,
+} from "./protocol.js";
+
+const helloSchema = z.object({
+  fileName: z.string(),
+  pageName: z.string(),
+  editorType: z.string(),
+  pluginVersion: z.string().min(1),
+  sessionId: z.string().min(1).optional(),
+  protocolVersion: z.number().int().optional(),
+});
 
 interface PluginConnection {
-  /** Short number to tell apart files with the same name. */
+  /** Opaque connection number, safe to round-trip through JSON. */
   id: number;
   socket: WebSocket;
   hello: PluginHello | undefined;
   alive: boolean;
+  /** End of the list of edits sent here. A waiting call keeps its place in it, and with that every later edit. */
+  lastEdit: SentEdit;
+  /** Settles when no earlier tool call can send its first command here any more. */
+  line: Promise<void>;
+}
+
+/** The place of a tool call among the others, in the order they arrived. */
+interface Turn {
+  before: Promise<void>;
+  end: () => void;
+}
+
+interface SentEdit {
+  id?: string;
+  next?: SentEdit;
+}
+
+interface Interruption {
+  id: string;
+  connectionId: number;
+  command: string;
+  reason: "client cancelled" | "server timeout" | "disconnected";
+  observedAt: string;
 }
 
 interface PendingRequest {
   socket: WebSocket;
   command: string;
   resolve: (value: unknown) => void;
-  reject: (reason: Error) => void;
+  reject: (error: Error, reason?: Interruption["reason"]) => void;
   timer: NodeJS.Timeout;
+  edit: boolean;
+  startBy?: number;
 }
 
 const LISTEN_RETRY_MS = 3000;
@@ -45,7 +84,7 @@ function isAllowedOrigin(origin: string | undefined): boolean {
 
 /**
  * WebSocket server the Figma plugin connects to. Commands go out as
- * `{type: "command", id, command, params}` and come back as
+ * `{type: "command", id, command, params, budgetMs, protocolVersion}` and come back as
  * `{id, ok: true, result}` or `{id, ok: false, error}`.
  */
 export class FigmaBridge {
@@ -53,10 +92,21 @@ export class FigmaBridge {
   private listenError: string | undefined;
   /** Ordered oldest → newest; commands go to the newest connection, unless a file was chosen. */
   private readonly connections: PluginConnection[] = [];
-  private lastId = 0;
-  /** Set by select_file. The name finds the file again when its plugin is restarted. */
-  private selected: { id: number; fileName: string } | undefined;
+  // Preserve numeric IDs, but don't recycle the same sequence on every restart.
+  private lastId = randomInt(2 ** 46, 2 ** 47);
+  /** Names are only for display. Different documents can have the same name. */
+  private selected: { id: number; fileName: string; sessionId?: string } | undefined;
+  private readonly target = new AsyncLocalStorage<{
+    id?: number;
+    running: string[];
+    since?: SentEdit;
+    turn?: Turn;
+  }>();
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly interruptions: Interruption[] = [];
+  private heartbeatTimer: NodeJS.Timeout | undefined;
+  private stopListening: (() => void) | undefined;
+  private stopped = false;
 
   constructor(
     readonly port: number,
@@ -65,10 +115,19 @@ export class FigmaBridge {
 
   start(): void {
     this.listen();
-    setInterval(() => this.heartbeat(), HEARTBEAT_MS).unref();
+    this.heartbeatTimer = setInterval(() => this.heartbeat(), HEARTBEAT_MS).unref();
+  }
+
+  /** Lets go of the port and the plugin, so another server can take over. */
+  stop(): void {
+    this.stopped = true;
+    clearInterval(this.heartbeatTimer);
+    this.stopListening?.();
+    for (const { socket } of this.connections) socket.close(1001, "The MCP server stopped");
   }
 
   private listen(): void {
+    if (this.stopped) return;
     const wss = new WebSocketServer({
       port: this.port,
       host: this.host,
@@ -79,6 +138,7 @@ export class FigmaBridge {
         return allowed;
       },
     });
+    this.stopListening = () => wss.close();
 
     wss.on("listening", () => {
       this.wss = wss;
@@ -102,7 +162,7 @@ export class FigmaBridge {
   }
 
   private onConnection(socket: WebSocket): void {
-    const connection: PluginConnection = { id: ++this.lastId, socket, hello: undefined, alive: true };
+    const connection: PluginConnection = { id: ++this.lastId, socket, hello: undefined, alive: true, lastEdit: {}, line: Promise.resolve() };
     this.connections.push(connection);
     log("plugin connected");
 
@@ -111,21 +171,37 @@ export class FigmaBridge {
     });
 
     socket.on("message", (data) => {
-      let msg: any;
+      let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(data.toString());
       } catch {
         return;
       }
-      if (msg?.type === "hello") {
-        connection.hello = msg.info;
-        if (msg.info?.pluginVersion !== PLUGIN_VERSION) {
-          log(`plugin version ${msg.info?.pluginVersion} does not match server version ${PLUGIN_VERSION}`);
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "hello") {
+        const parsed = helloSchema.safeParse(msg.info);
+        if (!parsed.success) return;
+        const hello = parsed.data;
+        if (connection.hello && connection.hello.sessionId !== hello.sessionId) return;
+        connection.hello = hello;
+        if (this.selected && this.active === connection) this.selected.fileName = hello.fileName;
+        if (hello.pluginVersion !== PLUGIN_VERSION) {
+          log(`plugin version ${hello.pluginVersion} does not match server version ${PLUGIN_VERSION}`);
         }
         return;
       }
-      const request = typeof msg?.id === "string" ? this.pending.get(msg.id) : undefined;
-      if (!request) return;
+      if (typeof msg.id !== "string") return;
+      const request = this.pending.get(msg.id);
+      if (!request || request.socket !== socket) return;
+      if (msg.type === "ready" && request.startBy !== undefined) {
+        // Includes delivery to a stalled UI/plugin and queue time. Never renew a permit.
+        const budgetMs = Math.max(0, Math.floor(request.startBy - performance.now()));
+        request.startBy = undefined;
+        const permit: StartMessage = { type: "start", id: msg.id, budgetMs };
+        socket.send(JSON.stringify(permit));
+        return;
+      }
+      if (typeof msg.ok !== "boolean") return;
       this.pending.delete(msg.id);
       clearTimeout(request.timer);
       if (msg.ok) request.resolve(msg.result);
@@ -146,6 +222,7 @@ export class FigmaBridge {
           new Error(
             "The Figma plugin disconnected before the command finished. The command may or may not have been applied.",
           ),
+          "disconnected",
         );
       }
     });
@@ -174,10 +251,11 @@ export class FigmaBridge {
   /** The connection commands go to; undefined when there is none, or when the chosen file is gone. */
   private get active(): PluginConnection | undefined {
     const { selected } = this;
-    if (!selected) return this.connections.at(-1);
-    return (
-      this.connections.find((c) => c.id === selected.id) ?? this.connections.findLast((c) => c.hello?.fileName === selected.fileName)
-    );
+    if (!selected) return this.connections.findLast((c) => c.hello !== undefined);
+    const original = this.connections.find((c) => c.id === selected.id);
+    if (original || !selected.sessionId) return original;
+    const matches = this.connections.filter((c) => c.hello?.sessionId === selected.sessionId);
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   get connected(): boolean {
@@ -194,9 +272,13 @@ export class FigmaBridge {
       return;
     }
     const wanted = file.trim().toLowerCase();
-    const named = this.connections.filter((c) => c.hello);
-    const byName = (match: (name: string) => boolean) => named.filter((c) => match((c.hello as PluginHello).fileName.toLowerCase()));
+    if (!wanted) throw new Error("Pass a non-empty file name or connection number, or omit file to reset the selection.");
+    const named = this.connections.filter((c): c is PluginConnection & { hello: PluginHello } => !!c.hello);
+    const byName = (match: (name: string) => boolean) => named.filter((c) => match(c.hello.fileName.toLowerCase()));
     let found = named.filter((c) => String(c.id) === wanted);
+    if (!found.length && /^\d+$/.test(wanted)) {
+      throw new Error(`Connection ${wanted} is no longer active. Check get_status and select the current connection number.`);
+    }
     if (!found.length) found = byName((name) => name === wanted);
     if (!found.length) found = byName((name) => name.includes(wanted));
     const list = (connections: PluginConnection[]) => connections.map((c) => `"${c.hello?.fileName}" (${c.id})`).join(", ");
@@ -207,16 +289,21 @@ export class FigmaBridge {
       );
     }
     if (found.length > 1) throw new Error(`"${file}" matches several open files: ${list(found)}. Pass the number.`);
-    this.selected = { id: found[0].id, fileName: (found[0].hello as PluginHello).fileName };
+    const { fileName, sessionId } = found[0].hello;
+    this.selected = { id: found[0].id, fileName, sessionId };
   }
 
   /** Warning text when the active plugin was built from a different version than this server. */
   versionWarning(): string | undefined {
     const hello = this.active?.hello;
-    if (!hello || hello.pluginVersion === PLUGIN_VERSION) return undefined;
+    if (!hello) return undefined;
+    if (hello.pluginVersion === PLUGIN_VERSION) {
+      if (hello.protocolVersion === PROTOCOL_VERSION) return undefined;
+      return `Warning: ${UPDATE_BOTH}`;
+    }
     return (
       `Warning: the Figma plugin is version ${hello.pluginVersion} but this MCP server is ${PLUGIN_VERSION}. ` +
-      `Newer tools and helpers may fail until the plugin is reloaded. ${RERUN_PLUGIN}`
+      (hello.protocolVersion === PROTOCOL_VERSION ? `Newer tools and helpers may fail until the plugin is reloaded. ${RERUN_PLUGIN}` : UPDATE_BOTH)
     );
   }
 
@@ -226,11 +313,17 @@ export class FigmaBridge {
       listening: this.wss !== undefined,
       url: `ws://${this.host}:${this.port}`,
       serverVersion: PLUGIN_VERSION,
+      protocolVersion: PROTOCOL_VERSION,
       listenError: this.listenError,
       selectedFile: this.selected?.fileName,
-      connections: this.connections.map((connection) => ({
+      recentInterruptions: this.interruptions.slice(),
+      connections: this.connections.filter((connection) => connection.hello).map((connection) => ({
         id: connection.id,
-        ...connection.hello,
+        fileName: connection.hello?.fileName,
+        pageName: connection.hello?.pageName,
+        editorType: connection.hello?.editorType,
+        pluginVersion: connection.hello?.pluginVersion,
+        protocolVersion: connection.hello?.protocolVersion,
         active: connection === active,
       })),
     };
@@ -238,10 +331,10 @@ export class FigmaBridge {
 
   notConnectedMessage(): string {
     if (this.listenError) return this.listenError;
-    if (this.selected && this.connections.length > 0) {
+    if (this.selected) {
       return (
-        `"${this.selected.fileName}", chosen with select_file, is no longer connected. Run the plugin in that file again, ` +
-        "or call select_file with another file, or without one to use the file that connected last."
+        `"${this.selected.fileName}", chosen with select_file, is no longer connected. After restarting the plugin, ` +
+        "check get_status and call select_file with the new connection number, or omit file to reset the selection."
       );
     }
     return (
@@ -250,29 +343,149 @@ export class FigmaBridge {
     );
   }
 
-  /** Send a command to the active plugin and wait for its reply. */
-  request<K extends CommandName>(command: K, params: CommandParams[K], timeoutMs: number): Promise<unknown> {
+  /** A tool can await file I/O or make several requests. Never retarget it midway. */
+  withTarget<T>(run: () => Promise<T>): Promise<T> {
+    return this.target.getStore() ? run() : this.captureTarget()(run);
+  }
+
+  /** Bind the file and view at the start of an incoming MCP message. */
+  captureTarget() {
+    const active = this.active;
+    // Edits in flight now, and the place in the list from which to find those
+    // sent during file I/O or compilation, even if they have finished by then.
+    const running = Array.from(this.pending).filter(([, p]) => p.edit && p.socket === active?.socket).map(([id]) => id);
+    const target = { id: active?.id, running, since: active?.lastEdit };
+    return <T>(run: () => T) => this.target.run(target, run);
+  }
+
+  /**
+   * Runs `receive`, which starts a tool call, with the next place in line. The
+   * call gives it up when it sends its first command. The function returned
+   * does the same, for a call that ends without sending any.
+   */
+  takeTurn(receive: () => void): () => void {
+    const target = this.target.getStore();
+    if (!target) return this.captureTarget()(() => this.takeTurn(receive));
+    let end = () => {};
+    const connection = this.connections.find((c) => c.id === target.id);
+    if (connection) {
+      const { line } = connection;
+      const ended = new Promise<void>((resolve) => { end = resolve; });
+      connection.line = line.then(() => ended);
+      target.turn = { before: line, end };
+    }
+    receive();
+    return end;
+  }
+
+  /**
+   * Send a command to the active plugin and wait for its reply. Some calls read
+   * files or compile first. Edits still go out in the order their calls came in,
+   * because a later one may count on what an earlier one did.
+   */
+  async request<K extends CommandName>(
+    command: K, params: CommandParams[K], timeoutMs: number,
+    ...[signal]: K extends ReadCommand ? [AbortSignal?] : [AbortSignal]
+  ): Promise<unknown> {
+    const turn = this.target.getStore()?.turn;
+    if (!turn) return this.send(command, params, timeoutMs, signal);
+    try {
+      const left = isSafeRead(command, params) ? timeoutMs : await this.waitForTurn(turn, command, timeoutMs, signal);
+      return this.send(command, params, left, signal);
+    } finally {
+      turn.end();
+    }
+  }
+
+  /** Resolves with the time that is left once every earlier call has sent its edit. */
+  private async waitForTurn({ before }: Turn, command: string, timeoutMs: number, signal?: AbortSignal): Promise<number> {
+    if (signal?.aborted) return timeoutMs;
+    const start = performance.now();
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort = () => {};
+    try {
+      await Promise.race([before, new Promise<never>((_, reject) => {
+        onAbort = () => reject(new Error("MCP request cancelled before dispatch."));
+        signal?.addEventListener("abort", onAbort, { once: true });
+        timer = setTimeout(() => reject(new Error(
+          `Timed out after ${timeoutMs} ms, while an earlier call was still reading its files or compiling. "${command}" was not sent. No changes were made.`,
+        )), timeoutMs);
+      })]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+    return Math.max(1, Math.round(timeoutMs - (performance.now() - start)));
+  }
+
+  private send<K extends CommandName>(
+    command: K, params: CommandParams[K], timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(new Error("MCP request cancelled before dispatch."));
     const connection = this.active;
     if (!connection) return Promise.reject(new Error(this.notConnectedMessage()));
+    const target = this.target.getStore();
+    if (target && target.id !== connection.id) {
+      return Promise.reject(new Error("The active Figma connection changed during this call. Check get_status and select_file before retrying."));
+    }
+    if (connection.hello?.protocolVersion !== PROTOCOL_VERSION && !isSafeRead(command, params)) {
+      const reason = command === "fill_from_data" && "replaceSiblings" in params && params.replaceSiblings
+        ? "This plugin does not confirm component protection for replaceSiblings. " : "";
+      return Promise.reject(new Error(reason + UPDATE_BOTH));
+    }
 
+    const edit = !isSafeRead(command, params);
     const id = randomUUID();
-    return new Promise((resolve, reject) => {
+    // Only the plugin knows whether these changed the page or selection. It
+    // compares scripts with them, and edits that do not name their target.
+    let overlaps: string[] | undefined;
+    if (edit && target) {
+      overlaps = target.running.slice();
+      for (let sent = target.since?.next; sent; sent = sent.next) overlaps.push(sent.id!);
+    }
+    if (edit) connection.lastEdit = connection.lastEdit.next = { id };
+    // The server timer still covers transport. Do not send this machine's wall clock to Figma.
+    const budgetMs = timeoutMs > PLUGIN_TIMEOUT_MARGIN_MS ? timeoutMs - PLUGIN_TIMEOUT_MARGIN_MS : timeoutMs;
+    const message: CommandMessage = { type: "command", id, command, params, budgetMs, overlaps, protocolVersion: PROTOCOL_VERSION };
+    const cancel = (reason: string, cause: Interruption["reason"]) => {
+      const request = this.pending.get(id);
+      if (!request) return;
+      this.pending.delete(id);
+      clearTimeout(request.timer);
+      if (connection.socket.readyState === WebSocket.OPEN) {
+        const notice: CancelMessage = { type: "cancel", id };
+        connection.socket.send(JSON.stringify(notice), (err) => { if (err) log("cancel failed:", err.message); });
+      }
+      request.reject(new Error(reason), cause);
+    };
+    const onAbort = () => cancel("MCP request cancelled.", "client cancelled");
+    return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(
-          new Error(
-            `Timed out after ${timeoutMs} ms waiting for Figma to finish "${command}". ` +
-              "It may still complete inside Figma, so check the document before retrying.",
-          ),
+        cancel(
+          `Timed out after ${timeoutMs} ms waiting for Figma to finish "${command}". ` +
+            "It may still complete inside Figma, so check the document before retrying.",
+          "server timeout",
         );
       }, timeoutMs);
-      this.pending.set(id, { socket: connection.socket, command, resolve, reject, timer });
-      connection.socket.send(JSON.stringify({ type: "command", id, command, params }), (err) => {
+      const startBy = edit ? performance.now() + budgetMs : undefined;
+      const fail: PendingRequest["reject"] = (error, reason) => {
+        // An MCP client that aborted locally may never receive this error.
+        // Keep just enough metadata to match the plugin's cancellation by id.
+        if (edit && reason) {
+          this.interruptions.unshift({ id, command, connectionId: connection.id, reason, observedAt: new Date().toISOString() });
+          if (this.interruptions.length > 10) this.interruptions.pop();
+        }
+        reject(edit ? new Error(`${error.message}\nCommand ID: ${id}`) : error);
+      };
+      this.pending.set(id, { socket: connection.socket, command, resolve, reject: fail, timer, edit, startBy });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      connection.socket.send(JSON.stringify(message), (err) => {
         if (!err) return;
         this.pending.delete(id);
         clearTimeout(timer);
-        reject(new Error(`Could not send the command to the Figma plugin: ${err.message}`));
+        fail(new Error(`Could not send the command to the Figma plugin: ${err.message}`));
       });
-    });
+    }).finally(() => signal?.removeEventListener("abort", onAbort));
   }
 }

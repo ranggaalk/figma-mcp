@@ -3,8 +3,8 @@
 
 import { ensureAllPagesLoaded, localComponents } from "./library";
 import { searchRoots, walk } from "./layers";
-import { serializeEffect, serializePaints, serializeVariableValue } from "./serialize";
-import { safe, type Json } from "./util";
+import { serializeEffect, serializePaints, serializeTextCase, serializeVariableValue } from "./serialize";
+import type { Json } from "./util";
 
 const LISTED = 50;
 
@@ -51,15 +51,23 @@ export async function auditDesignSystem(): Promise<Json> {
   // ------------------------------------------------ what is used
   const used: Record<string, boolean> = {};
   let layers = 0;
+  let unreadable = 0;
+  const countBindings = (source: { readonly boundVariables?: unknown }) => {
+    try {
+      idsIn(source.boundVariables, used);
+    } catch {
+      unreadable++;
+    }
+  };
   for (const root of await searchRoots(undefined, true)) {
     walk(root, (node) => {
       layers++;
-      idsIn(safe(() => (node as any).boundVariables), used);
-    });
+      countBindings(node);
+    }, true); // Library overrides can be the only consumers in this file.
   }
   for (const style of paintStyles) for (const paint of style.paints) idsIn((paint as any).boundVariables, used);
   for (const style of effectStyles) for (const effect of style.effects) idsIn((effect as any).boundVariables, used);
-  for (const style of textStyles) idsIn(safe(() => style.boundVariables), used);
+  for (const style of textStyles) countBindings(style);
   // A primitive counts as used when a token that takes its value from it exists.
   const byId: Record<string, Variable> = {};
   for (const variable of variables) byId[variable.id] = variable;
@@ -73,7 +81,7 @@ export async function auditDesignSystem(): Promise<Json> {
       if (!byId[value.id] && !(await figma.variables.getVariableByIdAsync(value.id))) broken.push({ name: label(variable), reason: "Takes its value from a variable that no longer exists" });
     }
   }
-  const unusedVariables = variables.filter((variable) => !used[variable.id] && !aliased[variable.id]);
+  const unusedVariables = unreadable ? [] : variables.filter((variable) => !used[variable.id] && !aliased[variable.id]);
 
   const unusedStyles: Json[] = [];
   for (const style of ([] as BaseStyle[]).concat(paintStyles, textStyles, effectStyles)) {
@@ -90,7 +98,7 @@ export async function auditDesignSystem(): Promise<Json> {
       return { key: [variable.variableCollectionId, variable.resolvedType, group, JSON.stringify(values)].join("|"), name: label(variable), value: values.length === 1 ? values[0] : values };
     }),
   );
-  const textKey = (style: TextStyle) => ({ font: `${style.fontName.family} ${style.fontName.style}`, size: style.fontSize, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing });
+  const textKey = (style: TextStyle) => ({ font: `${style.fontName.family} ${style.fontName.style}`, size: style.fontSize, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing, textCase: serializeTextCase(style.textCase) });
   const duplicateStyles = duplicates([
     ...paintStyles.map((style) => ({ key: "p" + JSON.stringify(serializePaints(style.paints)), name: style.name, value: serializePaints(style.paints) })),
     ...textStyles.map((style) => ({ key: "t" + JSON.stringify(textKey(style)), name: style.name, value: textKey(style) as unknown })),
@@ -126,6 +134,7 @@ export async function auditDesignSystem(): Promise<Json> {
     componentsMissingStates: section(missingStates),
   };
   if (broken.length) out.brokenAliases = section(broken);
-  out.note = "Unused means unused in this file. If this file is published as a library, other files may use these, so ask before deleting anything. Merge duplicates with replace_usages first.";
+  out.note = (unreadable ? `Could not read bindings on ${unreadable} item(s). Unused variable candidates are withheld. ` : "") +
+    "Unused means no use was found in this file. Other files may use these, so ask before deleting anything. Merge duplicates with replace_usages first.";
   return out;
 }

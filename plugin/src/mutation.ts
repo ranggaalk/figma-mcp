@@ -1,114 +1,332 @@
-// Running commands that change the document: one undo step per command,
-// automatic rollback on failure, and one command at a time.
+// Serialize edits. Undo is best effort and cannot establish ownership.
 
+import type { CommandMessage } from "../../src/protocol";
 import { agentEditEnded, agentEditStarted } from "./changes";
 import { Run } from "./run";
-import { errorMessage, withTimeout } from "./util";
+import { pageSwitches } from "./show";
+import { errorMessage } from "./util";
+import { editStarted, selectionTurn, watchView } from "./view";
 
 const ROLLBACK_MARKER_KEY = "mcpBridgeRollback";
-const START_MARKER_KEY = "mcpBridgeStart";
 const DEFAULT_TIMEOUT_MS = 30000;
-const MAX_STEPS = 50;
 
-/**
- * Found in Figma: setting a Dev Mode status, and adding, editing or deleting a
- * component property. Work that does so must say it with `endsUndoStep`.
- */
-export const ENDS_UNDO_STEP = /devStatus|(add|edit|delete)ComponentProperty/;
+interface EditOptions {
+  skipUndo?: boolean;
+  preview?: { cleanup?: () => void };
+  componentIds?: string[];
+  viewOnly?: boolean;
+  usesSelection?: boolean;
+  usesPage?: boolean;
+  /** A script that cannot change the document. Its failure must not undo anything. */
+  readsOnly?: boolean;
+}
 
-/** Thrown when work failed and its changes were rolled back. */
-export class RolledBackError extends Error {}
-
-/**
- * Undo, as observed in Figma: `triggerUndo()` reverts the uncommitted changes
- * AND the last committed step, even when there are no uncommitted changes.
- * Calling it directly after a failed command would therefore also undo the
- * step before it (possibly the user's own edit).
- *
- * So on failure we add one change of our own, commit, and only then undo:
- * the committed step is exactly this command's changes plus the marker, and
- * nothing else is touched. On success we only commit, so commands that change
- * nothing leave no empty step in the user's undo history.
- *
- * Some changes make Figma close the undo step by itself (see ENDS_UNDO_STEP), so
- * such work ends up in several steps. It starts with a marker of its own
- * (`start`), and is undone step by step until that marker is gone too.
- */
-function rollback(start: string | undefined): boolean {
-  try {
-    figma.root.setPluginData(ROLLBACK_MARKER_KEY, String(Date.now()));
-  } catch (_) {
-    // Without our own change the undo could reach an earlier step; better to
-    // leave the partial changes in place and say so.
-    figma.commitUndo();
-    return false;
-  }
+// Figma can include the previous committed step in triggerUndo(). Commit
+// our own marker first and never step back a second time. Its disappearance
+// tells us nothing about ownership or completeness of the affected changes.
+function attemptUndo(): boolean {
+  const marker = `${Date.now()}-${Math.random()}`;
+  figma.root.setPluginData(ROLLBACK_MARKER_KEY, marker);
   figma.commitUndo();
+  if (figma.root.getPluginData(ROLLBACK_MARKER_KEY) !== marker) return false;
   figma.triggerUndo();
-  if (start === undefined) return true;
-  for (let i = 0; i < MAX_STEPS && figma.root.getPluginData(START_MARKER_KEY) === start; i++) figma.triggerUndo();
-  return figma.root.getPluginData(START_MARKER_KEY) !== start;
+  return figma.root.getPluginData(ROLLBACK_MARKER_KEY) !== marker;
 }
 
 let queue: Promise<unknown> = Promise.resolve();
+// show_in_figma does not queue behind edits. Still, it must not move the page
+// or selection under a script that may use them, or the other way round.
+const showing = new Set<Promise<void>>();
+const usingView = new Set<Promise<void>>();
+/** The same scripts from receipt on. show_in_figma lets those sent before it go first. */
+const viewScripts = new Set<Promise<void>>();
 
-/**
- * Runs `work` after any mutation already in progress. Read-only commands do
- * not go through here, so they stay responsive while a mutation runs.
- */
-export function runMutation<T>(work: () => Promise<T>, timeoutMs: number | undefined, options: { endsUndoStep?: boolean } = {}): Promise<T> {
-  return enqueue(work, timeoutMs, true, options.endsUndoStep === true);
+type Outcome = "not started" | "cancelling" | "unconfirmed" | "committed" | "preview complete";
+interface Status {
+  id: string;
+  command: string;
+  cancelledAt?: string;
+  undo?: "not attempted" | "marker removed" | "unverified";
+  setters?: "pending" | "settled";
+  settersSettledAt?: string;
+  outcome: Outcome;
+  hint: string;
+}
+const active = new Map<string, Status>();
+const recent = new Map<string, Status>();
+const cancelled: Status[] = [];
+const stops = new Map<string, () => void>();
+const permits = new Map<string, (budgetMs: number) => void>();
+let writeLock: { id: string; command: string; hint: string } | undefined;
+
+export function cancellationStatus() {
+  return { lastCancellation: cancelled[0], recentCancellations: cancelled.slice(), writeLock };
 }
 
-/**
- * Like runMutation, but undoes everything when `work` is done and only keeps what it
- * returned. For trying something out: test copies never stay in the user's file.
- */
-export function runDiscarded<T>(work: () => Promise<T>, timeoutMs: number): Promise<T> {
-  return enqueue(work, timeoutMs, false, true);
+export function commandFinished(id: string): void {
+  const state = active.get(id);
+  if (!state) return;
+  active.delete(id);
+  // The reply and a cancel can cross in transit. Keep a bounded tail of
+  // completed edits, independent of the active screenshot/rendering phase.
+  recent.set(id, state);
+  if (recent.size > 32) recent.delete(recent.keys().next().value!);
 }
 
-function enqueue<T>(work: () => Promise<T>, timeoutMs: number | undefined, keep: boolean, marked: boolean): Promise<T> {
-  // Older servers do not send a time limit; without this default every
-  // mutation would time out at once.
-  const limit = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
-  const run = queue.then(async () => {
-    agentEditStarted();
-    try {
-      return await mutate(work, limit, keep, marked);
-    } finally {
-      agentEditEnded();
-    }
+function recordCancellation(state: Status): void {
+  // Keep the same object so rollback can update this exact entry in place.
+  if (state.cancelledAt) return;
+  state.cancelledAt = new Date(Date.now()).toISOString();
+  cancelled.unshift(state);
+  if (cancelled.length > 10) cancelled.pop();
+}
+
+export function cancelMutation(id: string): void {
+  const state = active.get(id) || recent.get(id);
+  if (state) recordCancellation(state);
+  stops.get(id)?.();
+}
+
+export function permitStart(id: string, budgetMs: number): void {
+  permits.get(id)?.(Number.isSafeInteger(budgetMs) && budgetMs > 0 ? budgetMs : 0);
+  permits.delete(id);
+}
+
+async function waitForWrites(run: Run, state: Status): Promise<void> {
+  if (!run.pendingWrites) return;
+  state.setters = "pending";
+  writeLock = {
+    id: state.id, command: state.command,
+    hint: "Edits are blocked until all pending Figma setters resolve or reject. Reads remain available. " +
+      "Check get_status again and inspect the document before retrying. There is no safe forced unlock. " +
+      "Restarting the plugin clears this session's lock and history. It cannot guarantee that old writes have stopped.",
+  };
+  let timer!: ReturnType<typeof setTimeout>;
+  try {
+    await Promise.race([
+      run.drainWrites().then(() => {
+        writeLock = undefined;
+        state.setters = "settled";
+        state.settersSettledAt = new Date(Date.now()).toISOString();
+        if (state.undo) state.hint += " The tracked setters settled after the command ended. Their effects are unknown. Inspect the affected layers.";
+      }),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, 1000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Serialize document edits. View changes can still run alongside an edit. */
+export function runMutation<T>(
+  message: CommandMessage,
+  work: (beginWrite: () => void) => Promise<T>,
+  timeoutMs: number | undefined,
+  options: EditOptions = {},
+): Promise<T> {
+  const { id, command } = message;
+  // A waiting build follows bridge selections too, but only uses the
+  // revision to decide whether to show its result (see build_design).
+  const view = command === "execute_code" || command === "build_design" ? watchView(command) : undefined;
+  const state: Status = { id, command, outcome: "not started", hint: "The command did not start." };
+  active.set(id, state);
+  const local = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
+  const limit = Math.min(local, message.budgetMs ?? 0);
+  let deadline = Date.now() + limit;
+  const previous = options.viewOnly ? Promise.all(viewScripts) : queue;
+  let started = false;
+  const expired = () => {
+    recordCancellation(state);
+    return new Error(
+      started ? `Did not finish within ${limit} ms (including queue time).`
+        : "The command expired in the queue and did not start. No changes were made." +
+          (pageSwitches.size ? " Figma is still switching the page for an earlier show_in_figma. It does not finish while its window is hidden." : ""),
+    );
+  };
+  let cancellation: Error | undefined;
+  let finished!: () => void;
+  const running = new Promise<void>((resolve) => { finished = resolve; });
+  const turns = options.viewOnly ? showing : options.usesPage ? usingView : undefined;
+  if (options.usesPage) viewScripts.add(running);
+  let timer!: ReturnType<typeof setTimeout>;
+  let armTimer!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
+    armTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => reject(expired()), Math.max(0, deadline - Date.now()));
+    };
+    armTimer();
+    stops.set(id, () => {
+      cancellation = new Error(started ? "Command cancelled." : "Cancelled in the queue. The command did not start.");
+      reject(cancellation);
+    });
   });
-  // A failed or timed-out mutation must not block the ones behind it.
-  queue = run.catch(() => undefined);
+  const checkDeadline = () => {
+    if (cancellation) throw cancellation;
+    if (Date.now() >= deadline) throw expired();
+  };
+  const run = (async () => {
+    try {
+      await Promise.race([previous, stopped]);
+      checkDeadline();
+      if (writeLock && !options.viewOnly) {
+        throw new Error(`A previous Figma setter has not settled (${writeLock.command}, ${writeLock.id}). This edit did not start. ${writeLock.hint}`);
+      }
+
+      // The plugin thread may only have received the command AFTER the
+      // server timed out. Require a live round trip at the head of the queue.
+      // Start counting the returned budget before asking, so a delayed
+      // permit cannot extend it. No clocks are compared across machines.
+      const asked = Date.now();
+      const permit = new Promise<number>((resolve) => {
+        permits.set(id, resolve);
+        figma.ui.postMessage({ type: "to-server", payload: { type: "ready", id } });
+      });
+      const remaining = await Promise.race([permit, stopped]);
+      if (remaining <= 0) throw expired();
+      deadline = Math.min(deadline, asked + remaining);
+      checkDeadline();
+      armTimer();
+      // Let a cancel already queued behind the permit run before any setter.
+      await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, 0)), stopped]);
+      const others = () => [
+        ...Array.from(options.viewOnly ? usingView : command === "execute_code" ? showing : []),
+        ...Array.from(options.viewOnly || options.usesPage ? pageSwitches : []),
+      ].map((other) => other.catch(() => undefined));
+      for (let left = others(); left.length; left = others()) await Promise.race([Promise.all(left), stopped]);
+      checkDeadline();
+      // Before the check, which may put an earlier selection back.
+      editStarted(id);
+      if (command === "execute_code") view?.check(message.overlaps ?? [], options.usesSelection === true);
+      view?.release();
+
+      started = true;
+      turns?.add(running);
+      state.hint = "Check the document before retrying. Native Figma calls may still finish.";
+      if (options.viewOnly) {
+        state.outcome = "unconfirmed";
+        const viewRun = new Run(false);
+        try {
+          return await Promise.race([viewRun.within(() => work(() => {})), stopped]);
+        } finally {
+          viewRun.stop();
+        }
+      }
+      agentEditStarted();
+      return await mutate(work, stopped, checkDeadline, options, state);
+    } finally {
+      view?.release();
+      turns?.delete(running);
+      viewScripts.delete(running);
+      finished();
+      if (started && !options.viewOnly) agentEditEnded();
+      clearTimeout(timer);
+      stops.delete(id);
+      permits.delete(id);
+    }
+  })();
+  // An expired waiter must not let the next job overtake an earlier mutation.
+  if (!options.viewOnly) queue = Promise.all([previous, run.catch(() => undefined)]).then(() => undefined);
   return run;
 }
 
-async function mutate<T>(work: () => Promise<T>, timeoutMs: number, keep: boolean, marked: boolean): Promise<T> {
-  // Close whatever came before, so it is never part of this command's step.
-  figma.commitUndo();
-  const start = marked ? `${Date.now()}-${Math.random()}` : undefined;
-  if (start !== undefined) figma.root.setPluginData(START_MARKER_KEY, start);
-  const run = new Run();
-  try {
-    const result = await withTimeout(
-      run.within(work),
-      timeoutMs,
-      () => new Error(`Did not finish within ${timeoutMs} ms (for example an await that never resolves).`),
-    );
-    if (keep) figma.commitUndo();
-    else if (!rollback(start)) throw new Error("The test copies could not be removed.");
-    return result;
-  } catch (err) {
-    // Before the rollback: work that is still waiting must not change the file after it.
-    run.stop();
-    const message = errorMessage(err);
-    if (rollback(start)) {
-      throw new RolledBackError(`${message}\n\nAll changes made by this call were undone; the file is as it was before the call.`);
+async function mutate<T>(
+  work: (beginWrite: () => void) => Promise<T>,
+  stopped: Promise<never>,
+  checkDeadline: () => void,
+  { preview, skipUndo, componentIds, readsOnly }: EditOptions,
+  state: Status,
+): Promise<T> {
+  const run = new Run(true);
+  const identities = () => componentIds?.length
+    ? " Inspect component IDs before retrying (source -> result): " + componentIds.join(", ") + "."
+    : "";
+  // A failed commit provides no safe boundary for an automatic undo.
+  const closeStep = () => {
+    state.outcome = "unconfirmed";
+    try {
+      figma.commitUndo();
+    } catch (err) {
+      state.undo = "not attempted";
+      state.hint = "Could not close the undo step. Inspect the document before retrying." + identities();
+      throw new Error(`${errorMessage(err)}\n\n${state.hint}`);
     }
-    throw new Error(
-      `${message}\n\nThe changes made before the error could not be undone automatically and are still in the file. Inspect the document before retrying.`,
-    );
+  };
+  // These handlers explicitly separate preflight from writes. A failed
+  // lookup must not commit or undo a manual edit made during the lookup.
+  let writing = false;
+  const beginWrite = () => {
+    if (writing) return;
+    checkDeadline();
+    closeStep();
+    // Until the work ends, a cancellation is still being handled.
+    state.outcome = "cancelling";
+    writing = true;
+  };
+  const deferred = ["update_nodes", "edit_layers", "create_component_set", "build_design", "link_prototype", "fill_from_data", "fix_design",
+    "place_image", "replace_usages", "define_tokens", "apply_copy"];
+  if (!readsOnly && !deferred.includes(state.command)) beginWrite();
+  state.outcome = "cancelling";
+  let result: T;
+  try {
+    result = await Promise.race([run.within(() => work(beginWrite)), stopped]);
+    // Synchronous code can block the timeout callback until after it returns.
+    checkDeadline();
+    if (run.pendingWrites) throw new Error("Await all pending Figma setters before returning.");
+  } catch (err) {
+    run.stop();
+    await waitForWrites(run, state);
+    state.outcome = "unconfirmed";
+    state.undo = "not attempted";
+    const message = errorMessage(err);
+    if (!writing) {
+      state.hint = readsOnly ? "Skipped automatic undo. The script contains nothing that changes the document."
+        : "Skipped automatic undo. The layer write phase did not start.";
+    } else if (preview || skipUndo) {
+      state.hint = "Skipped automatic undo because the history may include other edits. Partial changes may remain.";
+      if (preview) {
+        // Stopping the run also stops its async finally blocks. Remove just
+        // the outstanding clone here, outside the stopped continuation.
+        try {
+          if (preview.cleanup) selectionTurn(preview.cleanup);
+          state.hint = "No pending preview copy. Undo history may contain preview steps.";
+        } catch (cleanupError) {
+          state.hint = "A temporary preview copy may remain. " + errorMessage(cleanupError);
+        }
+      } else if (state.command === "prepare_handoff") {
+        state.hint += " Check notes and status. Dev Mode links are outside undo history and may still appear.";
+      } else if (state.command === "save_checkpoint") {
+        state.hint = "Check version history before retrying. A version save already in progress cannot be cancelled.";
+      }
+      try {
+        figma.commitUndo();
+      } catch (_) {
+        state.hint += " Could not close the undo step.";
+      }
+    } else {
+      state.undo = "unverified";
+      try {
+        if (selectionTurn(attemptUndo)) state.undo = "marker removed";
+      } catch (_) {
+        // Preserve the original error and the uncertain status. Never retry undo.
+      }
+      state.hint = (state.undo === "marker removed"
+        ? "The undo marker disappeared. Earlier changes may remain. Concurrent edits may also have been undone."
+        : "Could not verify undo. Partial changes may remain or concurrent edits may have been undone.");
+    }
+    state.hint += identities() + " Figma API calls already in progress may still finish. Inspect the document before retrying.";
+    throw new Error(`${message}\n\n${state.hint}`);
   }
+  run.stop();
+  if (writing) closeStep();
+  if (preview) {
+    state.outcome = "preview complete";
+    state.undo = "not attempted";
+    state.hint = "Temporary copies were removed explicitly. Undo history may contain preview steps.";
+  } else {
+    state.outcome = "committed";
+    state.hint = readsOnly ? "The script finished before cancellation. It contains nothing that changes the document."
+      : "The edit committed before cancellation. Inspect the document before retrying to avoid duplicates." + identities();
+  }
+  return result;
 }

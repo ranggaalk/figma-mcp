@@ -84,4 +84,4 @@ Do not edit while auditing unless asked. Steps:
    | --- | --- | --- | --- | --- |
    | major | 1.4.3 Contrast | `12:34` Login / Form / Placeholder | 2.4:1 on #F8FAFC | Use `text/secondary` (4.6:1) |
 
-4. Ask before fixing. When fixing, call `save_checkpoint` first and use `update_nodes`, then run `check_design` again. `fix_design` only links tokens and enlarges text boxes; it never picks new colours or sizes for you.
+4. Ask before fixing. When fixing, call `save_checkpoint` first and use `update_nodes`, then run `check_design` again. `fix_design` only applies fixes with one certain answer, and never picks new colours for you. It also corrects nested corner radii and links tokens; pass `rules: ["text-overflow"]` to only enlarge text boxes.

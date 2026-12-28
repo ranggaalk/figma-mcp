@@ -56,8 +56,8 @@ export async function refreshVariables(node: SceneNode): Promise<number> {
   return refreshed;
 }
 
-/** Adds an annotation (Dev Mode note) to a node, keeping the ones it has. */
-export async function addAnnotation(node: SceneNode, markdown: string, category: string | undefined, where: string): Promise<SceneNode> {
+/** Resolve the category before writing. Read existing notes at application time. */
+export async function prepareAnnotation(node: SceneNode, markdown: string, category: string | undefined, where: string): Promise<() => SceneNode> {
   if (!("annotations" in node)) throw new Error(`${where}: ${node.type} nodes cannot carry annotations`);
   if (typeof markdown !== "string" || markdown.trim() === "") throw new Error(`${where}: the note must be a non-empty string`);
   const note: Record<string, unknown> = { labelMarkdown: markdown };
@@ -69,14 +69,16 @@ export async function addAnnotation(node: SceneNode, markdown: string, category:
     }
     note.categoryId = match.id;
   }
-  const target_ = node as SceneNode & { annotations: ReadonlyArray<Record<string, unknown>> };
-  // Figma returns both `label` and `labelMarkdown` when reading, but accepts only one when writing.
-  const existing = (target_.annotations || []).map((a) => {
-    const { label, labelMarkdown, ...rest } = a as Record<string, unknown>;
-    return labelMarkdown ? { ...rest, labelMarkdown } : label ? { ...rest, label } : rest;
-  });
-  target_.annotations = [...existing, note];
-  return node;
+  return () => {
+    const target = node as SceneNode & { annotations: ReadonlyArray<Record<string, unknown>> };
+    // Figma returns both labels when reading, but accepts only one when writing.
+    const existing = (target.annotations || []).map((a) => {
+      const { label, labelMarkdown, ...rest } = a as Record<string, unknown>;
+      return labelMarkdown ? { ...rest, labelMarkdown } : label ? { ...rest, label } : rest;
+    });
+    target.annotations = [...existing, note];
+    return node;
+  };
 }
 
 export function createHelpers() {
@@ -136,7 +138,8 @@ export function createHelpers() {
      * `category` is a category label such as "Development" or "Accessibility".
      */
     async annotate(target: NodeRef, markdown: string, category?: string): Promise<SceneNode> {
-      return addAnnotation(await sceneNode(target, "h.annotate"), markdown, category, "h.annotate");
+      const apply = await prepareAnnotation(await sceneNode(target, "h.annotate"), markdown, category, "h.annotate");
+      return apply();
     },
 
     /** `[SolidPaint]` from "#RRGGBB", "#RRGGBBAA" or "rgb(…)", ready for `fills` or `strokes`. */

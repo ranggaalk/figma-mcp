@@ -40,7 +40,7 @@ Setelah menarik versi baru dan menjalankan `bun run build`:
 2. Kalau Anda mengimpor plugin dari folder Windows, salin ulang `manifest.json`, `code.js`, dan `ui.html` lebih dulu.
 3. Restart sesi agent, atau sambungkan ulang MCP server (`/mcp` di Claude Code).
 
-Kalau versi plugin dan server berbeda, setiap tool menampilkan peringatan.
+Perbarui server dan plugin bersama. Bandingkan `protocolVersion` di `get_status` dengan `bridge.protocolVersion` karena versi aplikasi pada dua build lokal bisa sama. Jika protokolnya berbeda atau tidak mendukung pembatalan aman, pembacaan tetap tersedia dan `get_status` memberi peringatan. Plugin baru menolak perubahan dari server lama, dan server baru menolak perubahan melalui plugin lama. Ini juga berlaku untuk `preview_design` karena membuat salinan sementara.
 
 ## Tools
 
@@ -57,6 +57,7 @@ Kalau versi plugin dan server berbeda, setiap tool menampilkan peringatan.
 | | `create_component_set` | Gabungkan layer jadi komponen dengan variant, dan pasang properti teks, boolean, dan swap |
 | | `find_usages` / `replace_usages` | Cari di mana token, style, atau komponen dipakai, dan ganti A dengan B di semua tempat |
 | | `audit_design_system` | Token tak terpakai, nilai dobel, komponen tanpa deskripsi atau state |
+| | `make_palette` | Dari satu warna merek, buat peran warna untuk Light dan Dark dengan kontras terukur, siap untuk `define_tokens`; bisa juga CSS, tangga warna, atau cek kontras. Tidak mengubah apa pun di Figma |
 | | `list_fonts` / `find_icons` | Cari font yang tersedia, dan ikon Lucide (offline, bahasa Inggris atau Indonesia) |
 | | `save_library_catalog` | Simpan key komponen dan style file library ini, supaya bisa dipakai dari file lain |
 | Mendesain | `build_design` | Buat frame beserta seluruh isinya dari satu spec JSON, langsung (`spec`) atau dari berkas (`specPath`) |
@@ -69,7 +70,7 @@ Kalau versi plugin dan server berbeda, setiap tool menampilkan peringatan.
 | | `execute_code` | Jalankan kode Plugin API untuk hal yang tidak dicakup tool lain; kode dan datanya bisa dari berkas (`codePath`, `dataPath`) |
 | Memeriksa | `check_design` | Temukan teks terpotong, konten terpotong, kontras rendah, target sentuh kecil, warna di luar token, dan lainnya |
 | | `fix_design` | Perbaiki temuan `check_design` yang jawabannya pasti |
-| | `preview_design` | Coba layar di beberapa lebar, mode Dark, dan teks panjang, tanpa mengubah file |
+| | `preview_design` | Uji lebar, mode Dark dan teks panjang menggunakan salinan sementara |
 | | `export_node` | Render node ke PNG supaya agent bisa melihat hasilnya |
 | Ke kode | `get_code_context` | CSS dengan nama token, struktur, komponen, teks, dan aset sebuah layar |
 | | `export_tokens` | Tulis token ke file CSS, tema Tailwind v4, atau JSON |
@@ -99,8 +100,9 @@ return data.screens.length;
 ```
 
 - Path mengikuti aturan `place_image`: `~/…`, path relatif, dan path Windows (`C:\…`, dibaca lewat `/mnt/c`). Batas ukuran 20 MB per berkas.
+- Satu permintaan lewat stdio dibatasi 10 MiB, termasuk pembungkus JSON-RPC dan baris baru. Permintaan yang lebih panjang tidak dijalankan. Klien menerima balasan kesalahan yang menyebut batasnya, sedangkan koneksi, edit yang sedang berjalan dan panggilan berikutnya tetap jalan. Bila ID permintaan tidak terbaca dari byte awal atau akhir, hanya log server (stderr) yang mencatatnya. Gunakan `codePath`, `dataPath` atau `specPath` untuk input besar. Batas berkas di atas tetap berlaku.
 - Hanya ekstensi di tabel yang diterima, dan pesan error tidak pernah mengutip isi berkas. Jadi path yang salah ketik tidak bisa membawa berkas lain (misalnya `.env`) ke Figma.
-- `dataPath` tidak menggeser nomor baris pada pesan error sintaks, dan panggilan tetap satu langkah undo.
+- `dataPath` tidak menggeser nomor baris pada pesan kesalahan sintaks.
 - Opsi ini hanya ada di server. Plugin tidak berubah, jadi cukup `bun run build` lalu sambungkan ulang MCP server.
 
 ### Builder (`build_design` / `update_nodes`)
@@ -117,8 +119,10 @@ Satu spec menggambarkan satu pohon node:
 
 - **Tipe node:** `frame` (auto layout vertikal bawaan), `component`, `text`, `rect`, `ellipse`, `line` (garis pembatas), `svg` (ikon, dengan nama Lucide lewat `icon: "search"` atau markup lewat `svg`), dan `instance` (komponen).
 - **Grid:** `"layout": "grid"` dengan `columns` (jumlah kolom, atau ukuran seperti `[240, "fill"]`), opsional `rows`, `gap`, dan `rowGap`. Anak mengisi sel berurutan; `columnSpan` dan `rowSpan` membuatnya melebar atau meninggi. Anak yang tidak muat di sisa baris turun ke baris berikutnya, seperti di CSS.
-- **Ukuran:** angka, `"fill"`, atau `"hug"`. Builder mengurus urutan yang diwajibkan Figma, misalnya `layoutMode` sebelum anak ditempel, `FIXED` sebelum resize, dan `FILL` sesudah node masuk ke parent.
+- **Ukuran:** angka, `"fill"`, atau `"hug"`. Builder mengurus urutan yang diwajibkan Figma, misalnya `layoutMode` sebelum anak ditempel, `FIXED` sebelum resize, dan `FILL` sesudah node masuk ke parent. Sisi yang tidak disebut tetap berperilaku seperti semula: kalau hanya lebar yang diganti, tinggi yang mengikuti isi tetap mengikuti isinya.
 - **Font:** dimuat otomatis, termasuk font lama saat teks diubah. Bobot boleh angka (`600`) atau nama style.
+- **Ikon:** `width` menskalakan seluruh gambar, termasuk garisnya. `strokeWeight` menyetel tebal garis pada ukuran akhir itu, jadi `{ "type": "svg", "icon": "search", "width": 16, "strokeWeight": 1.5 }` bergaris 1,5px. `update_nodes` melakukan hal yang sama pada ikon yang sudah ada (gambar sampai 64px tanpa layout sendiri), dan `color` mengganti warnanya. Di dalam instance, ukuran dan garis ditolak dan error-nya menyebut komponen utama yang perlu diubah; `color` tetap bisa.
+- **Huruf besar/kecil:** `textCase` berisi `none`, `upper`, `lower`, atau `title`, untuk seluruh teks atau sebagian lewat `spans`. Karakternya tetap seperti yang diketik. `textStyle` sudah mengaturnya, jadi keduanya tidak bisa dipakai bersama.
 - **Validasi:** seluruh spec diperiksa sebelum ada node dibuat. Error menyebut lokasinya, misalnya `spec.children[2].fill: "blue-500" is not a color`, dan menyarankan nama properti yang benar (`backgroundColor` → `fill`).
 - **Penempatan:** tanpa `parentId`, hasil ditaruh di ruang kosong di kanan konten yang ada; dengan `parentId` (dan opsional `index`), hasil disisipkan ke frame itu.
 - **Layer bebas:** `absolute: true` dengan `x`, `y` mengeluarkan node dari alur auto layout. `constraints` (`left`/`right`/`center`/`stretch`/`scale` dan `top`/`bottom`/…) mengatur cara node mengikuti parent saat ukurannya berubah, misalnya `{ "horizontal": "stretch", "vertical": "bottom" }` untuk bar di tepi bawah.
@@ -126,14 +130,14 @@ Satu spec menggambarkan satu pohon node:
 ### Token, komponen, dan data
 
 - **`define_tokens`** mencocokkan berdasarkan nama. Menjalankannya lagi hanya mengubah yang berbeda, tidak membuat dobel, dan tidak menghapus apa pun. Nilai bisa berupa warna, angka, alias (`"{blue/500}"`), atau satu nilai per mode. Paket Figma yang hanya mengizinkan satu mode tetap jalan: mode yang tidak bisa dibuat dilaporkan di `skippedModes`.
-- **`replace_usages`** mengubah layer biasa dan komponen utama dulu, lalu token yang mengambil nilainya dari sana, lalu override di instance. `dryRun: true` hanya melaporkan.
-- **`fill_from_data`** mencocokkan kolom dengan nama layer atau properti komponen, dan mengisi `{{kolom}}` di dalam teks. Kolom bernilai true/false menampilkan atau menyembunyikan layer. Batasnya 200 baris. CSV dari Excel dengan pemisah titik koma juga terbaca.
+- **`replace_usages`** memeriksa layer dan komponen utama, lalu token dan override instance. Jika ada `withinNodeId` atau `allPages: false`, token dan style global tetap utuh kecuali Anda memilih `inTokens: true`. Dengan `allPages: false` tanpa `withinNodeId`, targetnya adalah halaman aktif saat plugin menerima perintah. Pada instance library dan turunannya, penggantian variable atau style memerlukan bukti override langsung. Pratinjau memisahkan kandidat yang mungkin diwarisi dalam `possibleInherited`. Sebelum menghapus token, periksa `find_usages` dengan `insideInstances: true`. Untuk seluruh file, nilai bawaan `inTokens` tetap `true`. Gunakan `dryRun: true` untuk meninjau kandidat perubahan. Jumlah akhir bisa berbeda jika instance mengikuti perubahan komponen utama.
+- **`fill_from_data`** mencocokkan kolom dengan nama layer atau properti komponen, dan mengisi `{{kolom}}` di dalam teks. Kolom bernilai true/false menampilkan atau menyembunyikan layer. `nodeId` wajib diisi. Batasnya 200 baris. CSV dari Excel dengan pemisah titik koma juga terbaca. Opsi `replaceSiblings: true` memeriksa semua layer sederajat yang nama dan tipenya sama sebelum menghapusnya. Proses berhenti jika ada komponen yang masih dipakai di luar seluruh kelompok layer yang akan dihapus.
 - **`sync_copy`** menyimpan teks asli di samping teks baru. Teks yang berubah di Figma sejak diekspor dilaporkan sebagai konflik, bukan ditimpa. Dengan `copyName`, hasilnya masuk ke salinan layar, misalnya untuk bahasa lain. Di CSV, id diawali `#` supaya Excel tidak mengubahnya jadi jam.
-- **`preview_design`** bekerja pada salinan sementara yang dibatalkan lagi setelahnya. File dan riwayat undo tidak berubah.
+- **`preview_design`** membuat salinan sementara dan menghapusnya langsung. Jika Figma memisahkan pembuatan dan penghapusan ke langkah berbeda, menekan Undo dapat memunculkan kembali salinan. Jangan edit salinan itu. Jika plugin mendeteksi salinan berpindah induk atau berisi layer baru, plugin membiarkannya untuk diperiksa. Perubahan isi pada layer yang sudah ada bisa luput dari pemeriksaan ini.
 
 ### File yang ditulis ke project
 
-`export_tokens`, `export_assets`, dan `sync_copy` menulis ke disk. Path relatif dihitung dari folder tempat agent berjalan. File yang sudah ada dan isinya berbeda tidak ditimpa kecuali diminta (`overwrite: true`). Pengecualiannya hasil `export_tokens` sendiri, yang ditandai di baris pertamanya dan boleh diperbarui.
+`export_tokens`, `export_assets`, dan `sync_copy` menulis ke disk. Path relatif dimulai dari folder kerja agent. Untuk mengganti isi file yang berbeda, gunakan `overwrite: true`. Hasil `export_tokens` boleh diperbarui jika masih memiliki header CSS atau `$description` JSON tingkat teratas dari generator. Simpan perubahan manual di file terpisah. Jika dua variable menghasilkan nama CSS atau Tailwind yang sama, ekspor berhenti sebelum file ditulis. Ubah nama variable atau nama kode web salah satunya di Figma.
 
 ### Kode Plugin API
 
@@ -181,25 +185,30 @@ Server membawa pengetahuan desain dalam bentuk skill (`skills/<nama>/SKILL.md`),
 
 | Skill | Isi |
 | --- | --- |
-| `design-direction` | Merancang layar: pahami tugasnya, baca design system file, rencanakan, bangun dengan `build_design`, lalu tinjau. Termasuk daftar kebiasaan yang membuat desain terlihat generik |
+| `ui-design` | Apa yang didesain, di Figma maupun kode: membedakan desain baru, perombakan, dan perapian; mencari satu ide dari subjeknya; memilih huruf dan warna; menyusun; menguji keadaan ekstrem; menilai gambarnya. Tujuh file lain berisi rinciannya: arah, angka dasar, jenis layar, perombakan, penilaian, Figma, web |
+| `design-direction` | Cara membangun layar dengan tool ini: pahami tugasnya, baca design system file, rencanakan, bangun dengan `build_design`, lalu tinjau. Termasuk daftar kebiasaan yang membuat desain terlihat generik |
+| `polish-screen` | Merapikan layar yang sudah jadi supaya tidak terlihat generik: bekerja pada salinan di sebelah aslinya, mengukur, mengerjakan lima tahap (jarak, sudut, perataan dan ikon, tipografi, isi), lalu membandingkan sekali dengan aslinya. Informasi tidak boleh hilang |
 | `design-system` | Menyusun variable (primitives → semantic dengan mode Light/Dark, spacing, radius), text/effect style, dan komponen dengan variant dan properti, lalu mengaudit dan merapikannya |
 | `accessibility` | WCAG 2.2 AA saat mendesain: kontras, ukuran teks dan target, state fokus/error, warna bukan satu-satunya penanda, catatan handoff, dan cara audit tanpa mengedit |
 | `ux-writing` | Teks antarmuka: tombol, label, error, empty state, konfirmasi, format angka/tanggal Indonesia dan Inggris, dan pola yang terdengar seperti tulisan mesin |
 
 Skill tersedia lewat tiga jalur:
 
-- **Tool `get_skill`:** agent membacanya sendiri sebelum mulai. Instruksi server mengarahkan agent ke skill yang sesuai.
-- **Resource MCP:** `skill://figma-bridge/<nama>`, bisa dilampirkan manual.
+- **Tool `get_skill`:** agent membacanya sendiri sebelum mulai. Instruksi server dan deskripsi `build_design` mengarahkan agent ke skill yang sesuai. Agent tetap memutuskan sendiri apakah mengikutinya; kalau tidak, minta agent membaca `ui-design` dulu. Parameter `file` membuka file yang dirujuk skill.
+- **Resource MCP:** `skill://figma-bridge/<nama>` dan `skill://figma-bridge/ui-design/references/<file>.md`, bisa dilampirkan manual.
 - **Prompt MCP:** perintah siap pakai yang menyertakan skill terkait.
 
 | Prompt | Fungsi |
 | --- | --- |
 | `design_screen` | Rancang layar dari brief (argumen `brief`, opsional `platform`) |
+| `polish_screen` | Rapikan layar yang sudah jadi pada salinan di sebelah aslinya (opsional `nodeId` dan `notes`) |
 | `audit_design` | Tinjau frame tanpa mengedit: aksesibilitas, copy, konsistensi token |
 | `setup_design_system` | Buat atau perluas variable, style, dan komponen |
 | `review_copy` | Usulkan perbaikan teks; diterapkan setelah disetujui |
 
 Di Claude Code, prompt muncul sebagai perintah `/mcp__figma-bridge__design_screen` dan seterusnya. Di Claude Desktop, prompt ada di menu lampiran (+) bagian figma-bridge.
+
+`ui-design` juga bisa dipakai tanpa server ini, misalnya untuk halaman web. Untuk memasangnya sebagai skill pribadi, salin foldernya: `cp -R skills/ui-design ~/.claude/skills/` untuk Claude Code, `~/.agents/skills/` untuk Codex. Salin lagi setelah ada pembaruan.
 
 Teks skill ditulis untuk project ini. Sumber ide dan lisensinya tercantum di [skills/NOTICE.md](../skills/NOTICE.md).
 
@@ -210,12 +219,30 @@ Teks skill ditulis untuk project ini. Sumber ide dan lisensinya tercantum di [sk
 | Tingkat | Aturan |
 | --- | --- |
 | error | teks tidak muat di kotaknya; font tidak terpasang |
-| warning | konten terpotong oleh frame yang meng-clip; anak keluar dari parent auto layout; layer berada sepenuhnya di luar frame-nya; frame auto layout masih 100px bawaan; kontras teks di bawah WCAG AA; border dan ikon kontrol di bawah 3:1; target sentuh di bawah 24px; warna sama dengan token tapi tidak terhubung; salinan yang masih menampilkan warna mode variable lain (`stale-variable`) |
-| info | warna di luar palet file; teks tanpa text style; nama layer bawaan ("Frame 12"); target sentuh di bawah 44px di layar ponsel |
+| warning | konten terpotong oleh frame yang meng-clip; anak keluar dari parent auto layout; layer berada sepenuhnya di luar frame-nya; frame auto layout masih 100px bawaan; kontras teks di bawah WCAG AA; border dan ikon kontrol di bawah 3:1; target sentuh di bawah 24px; warna sama dengan token tapi tidak terhubung; salinan yang masih menampilkan warna mode variable lain (`stale-variable`); isi lebih panjang dari ruang di dalam padding frame-nya (`padding-eaten`); baris yang teksnya mulai beberapa piksel di luar garis baris lain (`near-alignment`) |
+| info | warna di luar palet file; teks tanpa text style; nama layer bawaan ("Frame 12"); target sentuh di bawah 44px di layar ponsel; aturan kerapian di bawah |
+
+Aturan kerapian mengukur hal-hal yang membuat layar terlihat ceroboh atau generik. Tingkatnya info, karena masing-masing bisa saja disengaja:
+
+| Aturan | Yang ditemukan |
+| --- | --- |
+| `nested-radius` | Sudut yang lebih bulat daripada yang dimungkinkan sudut di luarnya (radius luar dikurangi jaraknya) |
+| `grouping` | Kelompok yang jaraknya tidak lebih jauh daripada jarak isi di dalamnya |
+| `sibling-mismatch` | Kartu sejenis yang padding, gap, atau radiusnya beda beberapa piksel |
+| `icon-size` | Ikon dalam satu daftar dengan ukuran berbeda |
+| `focal-point` | Dua teks terbesar di layar hampir sama besar |
+| `small-text` | Teks di bawah 12px |
+| `uppercase-labels` | Tiga atau lebih label kecil berhuruf kapital dan renggang |
+| `invisible-surface` | Fill yang tidak bisa dibedakan dari yang ada di belakangnya |
+| `duplicate-heading` | Dua bagian dengan judul yang sama |
+| `mixed-formats` | Tahun ditulis dengan dua cara (`2026` dan `26`) |
+| `unlinked-number` | Gap, padding, atau radius yang sama dengan variable angka tapi tidak terhubung |
+
+Aturan ini membandingkan layar dengan dirinya sendiri dan dengan variable di file, bukan dengan satu gaya tertentu: tidak ada warna, font, atau skala jarak yang dianggap salah. Laporan lengkap juga berisi `measured`, yaitu gap, padding, radius, ukuran teks, dan ukuran ikon yang dipakai beserta jumlahnya. Temuan untuk beberapa layer mencantumkan layer lainnya di `alsoNodeIds`.
 
 Kontrol (tombol, input, link, dan sejenisnya) dikenali dari nama layer, nama komponen, atau link prototipenya.
 
-`fix_design` memperbaiki empat aturan yang jawabannya bisa pasti: warna yang cocok dengan tepat satu token (`unlinked-token`), teks yang cocok dengan tepat satu text style (`unstyled-text`), kotak teks yang terlalu pendek (`text-overflow`), dan `stale-variable`. Sisanya dikembalikan di `needsDecision` beserta pilihannya.
+`fix_design` memperbaiki enam aturan yang jawabannya bisa pasti: warna atau angka yang cocok dengan tepat satu token (`unlinked-token`, `unlinked-number`; untuk angka, nama atau scope token juga harus menyebut kegunaannya, misalnya `space/16` atau `radius/md`), teks yang cocok dengan tepat satu text style (`unstyled-text`), kotak teks yang terlalu pendek (`text-overflow`), sudut yang seharusnya mengikuti sudut di luarnya (`nested-radius`), dan `stale-variable`. Sisanya dikembalikan di `needsDecision` beserta pilihannya, misalnya sudut pada deretan kartu yang harus tetap seragam.
 
 Tool yang mengubah desain otomatis menjalankan pemeriksaan ini dan melaporkan error dan warning di field `check`, jadi agent bisa langsung memperbaikinya. Isi instance diperiksa di komponen utamanya. Aturan `stale-variable` hanya jalan di `check_design`, karena Figma baru menyimpan warna hasil variable sesaat setelah sebuah panggilan selesai.
 
@@ -223,16 +250,32 @@ Catatan teknis untuk `stale-variable`: di Figma, node hasil `clone()` yang langs
 
 ### Keamanan
 
-- Setiap panggilan yang mengubah dokumen menjadi **satu langkah undo** (Ctrl+Z di Figma). Panggilan yang tidak mengubah apa pun tidak menambah langkah. Pengecualiannya properti komponen dan status Dev Mode: Figma menutup langkah undo setiap kali salah satunya diubah, jadi `create_component_set` bisa menjadi beberapa langkah. Kalau panggilannya gagal, semua langkah itu tetap dibatalkan.
-- Kalau panggilan gagal atau melewati batas waktu, **semua perubahannya dibatalkan otomatis**. Langkah sebelumnya, termasuk editan manual Anda, tidak ikut terbatalkan.
-- Kode yang masih menunggu saat itu (`await`, cabang lain dari `Promise.all`, timer) **ikut dihentikan**, jadi tidak bisa lagi mengubah file setelah pembatalan. Ada dua pengecualian: panggilan API Figma yang sedang berjalan tidak bisa ditarik kembali, dan listener dari `figma.on` tidak ikut dilepas.
-- Perubahan dijalankan satu per satu, jadi dua panggilan tidak saling menyela.
+- Tunggu `select_file` berhasil sebelum mengirim perintah untuk file tersebut, termasuk pembacaan. Konfirmasikan koneksi aktif melalui `get_status`. Target dikunci sejak potongan pertama pesan diterima. Panggilan paralel dapat masih memakai file sebelumnya atau ditolak bila koneksi aktif berubah.
+- Plugin mengantrekan perubahan dokumen. Figma dapat memisahkan satu panggilan menjadi beberapa langkah atau menggabungkan edit pengguna dengan edit bridge. Hindari mengedit dokumen bersamaan. Periksa dokumen sesudah kegagalan atau pembatalan.
+- Sejak protokol 4, plugin meminta izin mulai setelah giliran tiba. Server hanya memberi izin sekali untuk permintaan yang masih aktif pada koneksi asal, dengan sisa durasi setelah pengiriman dan antrean. Plugin juga menghitung waktu tunggu izin. Jam server dan plugin boleh berbeda. Protokol 5 menambahkan pemeriksaan tumpang tindih di bawah ini. Edit memerlukan protokol yang sama di kedua sisi, jadi perbarui server, kode plugin, dan `ui.html` bersama.
+- Edit yang dikirim bersamaan sampai ke plugin sesuai urutan tibanya, walaupun edit sebelumnya masih membaca berkas atau dikompilasi. Urutan ini berlaku per file, waktu tunggunya memotong batas waktu panggilan itu sendiri, dan pembacaan tidak ikut menunggu.
+- Plugin menangkap target implisit saat menerima perintah. Bersama setiap edit, server juga mengirim daftar edit lain pada koneksi yang sama yang sedang berjalan atau dikirim sejak potongan pertama pesan MCP-nya diterima hingga edit itu dikirim, termasuk selama pembacaan berkas dan kompilasi. Sebelum skrip dimulai, plugin membandingkan halaman dan seleksi dengan keadaan sebelum edit pertama dalam daftar itu. Halaman yang berubah membuat skrip ditolak. Seleksi yang berubah membuat skrip ditolak jika skrip mungkin membacanya. Edit yang tidak mengubah keduanya tidak pernah menyebabkan penolakan. Hal yang sama berlaku untuk tindakan pengguna selama skrip menunggu, sejauh teramati plugin: klik tidak menghentikan skrip yang memakai ID node eksplisit.
+- Perintah lain yang tidak menyebut target memakai daftar yang sama. `prepare_handoff`, `fix_design`, `preview_design` dan `sync_copy` dengan `copyName` melewati pilihan otomatis build dalam daftar itu dan memakai seleksi sebelumnya. Jika seleksi berubah karena hal lain, misalnya klik pengguna atau `show_in_figma`, perintah ditolak sebelum mengubah apa pun. `build_design`, `place_image` dan `replace_usages` pada halaman aktif ditolak jika halamannya berubah. Panggilan yang baru tiba setelah build dijawab dianggap dikirim sesudahnya, juga bila tertahan di belakang pesan berukuran beberapa MB. Dengan ID eksplisit, semua ini tidak berlaku.
+- Build memilih hasilnya, kecuali ada skrip menunggu atau tampilan berubah. Pilihan itu dikembalikan untuk skrip yang dikirim sebelum build selesai, jadi setelah panggilan paralel seperti ini frame baru tidak terpilih. `show_in_figma` menunggu, paling lama 30 detik, skrip yang dikirim sebelumnya dan mungkin memakai seleksi atau halaman aktif. Skrip menunggu `show_in_figma` yang sedang berjalan. Perpindahan halaman yang belum diselesaikan Figma tidak bisa ditarik kembali. Karena itu, setelah `show_in_figma` dibatalkan, skrip yang memakai halaman menunggu sampai perpindahan itu selesai, lalu menolak dimulai karena halamannya berubah. Perpindahan halaman yang dimulai skrip sendiri tanpa `await` tidak dilacak.
+- Apa yang mungkin dilakukan skrip dinilai dari teks hasil kompilasi. Kunci dinamis, `Object.entries`, spread, `JSON.stringify`, `eval` dan sejenisnya dihitung sebagai membaca seleksi. Penghitung angka, `id` dan `type` layer, serta kunci pada objek yang ditulis skrip itu sendiri tidak dihitung. Ini bukan analisis atas apa yang dilakukan kode, dan kode yang sengaja menyembunyikan akses masih bisa lolos. Server tidak mengetahui niat klien, dan tidak melihat klik pengguna sebelum plugin menerima perintah. Event yang digabung juga dapat menyembunyikan perubahan sementara. Gunakan ID node eksplisit untuk panggilan paralel.
+- Skrip yang teksnya tidak memuat apa pun yang bisa mengubah dokumen tidak membuka langkah undo, sehingga kegagalannya tidak bisa ikut menghapus edit pengguna. Panggilan yang tidak dikenal pemeriksaan dianggap mengubah dokumen. Skrip yang mungkin mengubah sesuatu tetap mendapat satu undo saat gagal, juga bila gagal sebelum perubahan pertamanya, dan undo itu bisa mencakup edit pengguna pada saat yang sama. Penulisan lewat kunci dinamis, seperti `n[c.type] = c.value`, selalu dihitung sebagai perubahan, kecuali pada objek yang ditulis skrip itu sendiri. `edit_layers` menelusuri seluruh batch sebelum menerapkan operasi pertama, termasuk komponen dan instance yang dipindahkan di dalamnya, sehingga kesalahan yang dapat dikenali pada operasi berikutnya tidak mengubah apa pun. Instance yang dibuat oleh salinan dalam batch yang sama baru dihitung kemudian, dan Figma masih bisa menolak operasi karena alasannya sendiri.
+- Setelah gangguan, cocokkan `Command ID` di pesan kesalahan dengan `get_status.recentCancellations[].id`. Klien yang membatalkan sendiri bisa kehilangan balasan server. Untuk itu, lihat `bridge.recentInterruptions` di `get_status`, atau `recentInterruptions` di tingkat teratas saat terputus. Server menyimpan hingga 10 gangguan edit dengan ID koneksi, perintah, alasan dan waktu `observedAt`. Riwayat plugin menyimpan 10 pembatalan teramati beserta `cancelledAt` dan dapat mencocokkan pembatalan terlambat untuk 32 perintah terakhir yang selesai. Waktu ISO berasal dari jam masing-masing. Utamakan ID dan pastikan dokumennya benar.
+- `lastCancellation` menunjuk pembatalan terakhir. Edit bisa `committed` sebelum screenshot selesai. `preview complete` berarti salinan sudah dihapus secara eksplisit. `unconfirmed` berarti hasil akhir harus diperiksa, termasuk jika ada bukti percobaan undo.
+- `undo` mencatat `not attempted` jika undo dilewati, `unverified` jika percobaan tidak dapat diverifikasi, atau `marker removed` jika penanda sudah tidak terbaca setelah undo. Hilangnya penanda tidak membuktikan edit mana yang dipulihkan. Perubahan awal bisa tertinggal dan perubahan lain dalam langkah yang sama bisa ikut hilang.
+- Saat gagal, bridge menunggu setter style dan reaksi yang dilacak hingga satu detik. Jika `get_status.writeLock` masih ada, tunggu hingga setter selesai atau gagal dan periksa lagi. `setters: "settled"` dan `settersSettledAt` hanya menandakan promise sudah selesai, termasuk jika ditolak. Periksa nilai layer yang terpengaruh.
+- Koneksi ulang pada sesi plugin yang sama mempertahankan kunci. Bila setter macet permanen, tidak ada cara aman untuk memaksa pelepasan kunci. Memulai ulang plugin menghapus kunci dan riwayat lokal, sementara operasi lama mungkin masih berjalan. Jangan menganggap sesi baru sebagai bukti aman untuk mengulang. Periksa dokumen, konfirmasi target di `get_status`, dan pilih kembali koneksi bila perlu. Tunda edit jika hasilnya masih meragukan.
+- Gunakan `await` untuk semua pekerjaan. Kode sinkron tidak dapat diinterupsi. Pembatalan setelah pemberian izin bisa terlambat. Panggilan API Figma yang sudah berjalan, termasuk panggilan langsung dari skrip, bisa selesai sesudah undo. Listener `figma.on` tetap terdaftar. Saat ekspor aset, token, atau teks dibatalkan, penulisan yang sudah dimulai bisa selesai. File yang telah ditulis tetap ada.
 - Kode yang memanggil `figma.commitUndo()`, `figma.triggerUndo()`, atau `figma.closePlugin()` ditolak sebelum dijalankan.
 - Agent diminta memanggil `save_checkpoint` sebelum mengubah desain yang sudah ada.
 - `edit_layers` menolak menghapus komponen yang masih punya instance, kecuali diminta dengan `evenIfUsed: true`.
 - Link Dev Mode dari `prepare_handoff` disimpan Figma di luar riwayat file, jadi tidak ikut undo. Di sebagian paket Figma menolaknya; penolakan itu dilaporkan dan bagian lain tetap jadi.
 
-Catatan teknis: di Figma, `triggerUndo()` membatalkan perubahan yang belum di-commit **ditambah** satu langkah ter-commit sebelumnya, bahkan saat tidak ada perubahan baru. Karena itu rollback memasang satu perubahan penanda, meng-commit, baru membatalkan (lihat `plugin/src/mutation.ts`).
+Bridge tidak menelusuri riwayat sampai penanda awal. `preview_design`, `prepare_handoff`, `create_component_set` dan `save_checkpoint` melewati undo otomatis. Status, catatan, properti dan perubahan sebagian bisa tetap ada.
+
+- Jika target atau input ternyata salah sebelum fase tulis, `build_design`, `update_nodes`, `edit_layers`, `link_prototype`, `fill_from_data`, `fix_design`, `place_image`, `replace_usages`, `define_tokens` dan `sync_copy` tidak membuka langkah undo atau memanggil undo. `edit_layers` dan `link_prototype` memeriksa ID satu batch lebih dulu. `define_tokens` memeriksa seluruh spesifikasi, termasuk style dan font, sebelum penulisan pertama. Penempatan dan reaksi masih bergantung pada keadaan saat masing-masing operasi berjalan. Kegagalan sesudah penulisan dimulai bisa memicu satu percobaan undo, yang dapat mengenai edit pengguna sejak saat itu.
+- `create_component_set` memeriksa target properti, konflik tipe, font, pilihan dan nilai awal swap sebelum konversi. Pencarian kunci pustaka dapat mengimpor komponen saat pemeriksaan. Figma masih dapat menolak penggabungan atau pengikatan. Periksa ID asal dan hasil pada pesan kesalahan. Konversi yang berhasil bisa mengganti ID walaupun keseluruhan panggilan gagal. Jika API gagal sebelum mengembalikan ID, periksa struktur dokumen langsung.
+- Penulisan status Dev Mode dan perubahan properti komponen menutup langkah undo Figma lebih awal. Jika teks skrip menyebut salah satunya (`devStatus`, `addComponentProperty`, `editComponentProperty`, `deleteComponentProperty`) dan tampak menulis lewat nama itu, kegagalan melewati undo otomatis, karena satu undo lagi bisa mengenai edit sebelumnya. Perubahan skrip bisa tertinggal. Pembacaan, serta loop atau penulisan dinamis tanpa nama tersebut, tetap mendapat undo otomatis. Nama yang baru dirangkai saat skrip berjalan tidak dikenali. Skrip itu mendapat satu undo seperti biasa. Pada mock, undo tersebut menghapus perubahan sesudah penulisan status dan membiarkan langkah pengguna sebelumnya.
+- Untuk kegagalan biasa setelah fase tulis dimulai, bridge mencoba paling banyak satu undo setelah menutup langkah dengan penanda miliknya. Mock menunjukkan langkah tersebut bisa memuat edit pengguna yang belum ditutup. Periksa hasil sebelum mengulang operasi atau menekan Undo.
 
 JavaScript tidak bisa dihentikan dari luar, tapi kode yang menunggu hanya bisa bangun lewat callback. Karena itu setiap callback promise dan timer milik sebuah panggilan dibungkus, lalu diabaikan begitu panggilannya dibatalkan (lihat `plugin/src/run.ts`). Mekanisme ini bergantung pada target build ES2016, yang mengubah `await` menjadi callback; jangan dinaikkan ke ES2017.
 
@@ -242,7 +285,7 @@ JavaScript tidak bisa dihentikan dari luar, tapi kode yang menunggu hanya bisa b
 - **`export_node` atau `screenshot` gagal karena jendela tersembunyi**: Figma berhenti me-render saat jendelanya diminimize atau tertutup penuh oleh jendela lain. Taruh Figma berdampingan dengan terminal. Tool lain tetap jalan di latar belakang, kecuali pindah halaman (`figma.setCurrentPageAsync`), yang menunggu sampai jendela terlihat lagi.
 - **"the Figma plugin is version X but this MCP server is Y"**: ikuti langkah [Setelah update](#setelah-update).
 - **Error izin `teamlibrary`**: plugin masih memakai manifest lama. Salin ulang `manifest.json` (atau import ulang manifest), lalu jalankan ulang plugin.
-- **"Port 3055 is already in use"**: ada sesi agent lain yang menjalankan server ini. Tutup salah satunya.
+- **"Port 3055 is already in use"**: ada sesi agent lain yang menjalankan server ini. Tutup salah satunya. Saat sebuah sesi berakhir, servernya menyelesaikan edit yang sudah diterima, melepas port, lalu berhenti. Server yang dimulai sebelum perilaku ini ditambahkan tetap memegang port sampai prosesnya dihentikan.
 - **Ganti port**: ubah di tiga tempat, yaitu env `FIGMA_BRIDGE_PORT`, `WS_URL` di `plugin/ui.html`, dan `devAllowedDomains` di `plugin/manifest.json`.
 
 ## Pengembangan
@@ -263,7 +306,10 @@ Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plu
 | Baca/tulis file, CSV, dan berkas spec/kode/data | `src/files.ts` |
 | Format token (CSS, Tailwind, JSON) | `src/token-format.ts` |
 | Ikon Lucide dan pencariannya | `src/icons.ts` |
-| Jembatan WebSocket | `src/bridge.ts` |
+| Warna untuk `make_palette` | `src/palette.ts`, `skills/ui-design/scripts/palette.mjs` |
+| Jembatan WebSocket, urutan panggilan | `src/bridge.ts` |
+| Pesan masuk: batas ukuran, urutan, akhir sesi | `src/stdio.ts` |
+| Apa yang mungkin dilakukan skrip, dinilai dari teksnya | `src/script-effects.ts` |
 | Protokol bersama dan versi | `src/protocol.ts` |
 | Skema spec untuk agent | `src/spec-schema.ts` |
 | Katalog library | `src/catalog.ts` |
@@ -271,18 +317,22 @@ Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plu
 | Plugin: builder | `plugin/src/builder.ts` |
 | Plugin: pencarian variable/style/komponen | `plugin/src/library.ts` |
 | Plugin: pemeriksaan, perbaikan, preview | `plugin/src/checks.ts`, `fix.ts`, `preview.ts` |
+| Plugin: aturan kerapian, angka dan token | `plugin/src/craft.ts`, `numbers.ts` |
+| Plugin: isi di belakang layer, membaca layer sekali saja, ikon | `plugin/src/surfaces.ts`, `reader.ts`, `icons.ts` |
 | Plugin: token, pemakaian, audit | `plugin/src/tokens.ts`, `usages.ts`, `audit.ts` |
 | Plugin: layer, komponen, data, teks | `plugin/src/layers.ts`, `components.ts`, `data.ts`, `copy.ts` |
 | Plugin: konteks kode, handoff, prototipe | `plugin/src/code-context.ts`, `handoff.ts` |
 | Plugin: perubahan oleh pengguna | `plugin/src/changes.ts` |
-| Plugin: undo dan rollback | `plugin/src/mutation.ts` |
+| Plugin: antrean, undo dan rollback | `plugin/src/mutation.ts` |
+| Plugin: halaman dan seleksi selama skrip menunggu | `plugin/src/view.ts` |
 | Plugin: menghentikan kode yang masih menunggu | `plugin/src/run.ts` |
 | Skill bawaan (dimuat oleh `src/skills.ts`) | `skills/` |
 
 ## Batasan
 
 - Figma harus terbuka dan plugin harus berjalan; tidak bisa headless.
-- Hanya file yang sedang dibuka. Kalau plugin berjalan di beberapa file, perintah dikirim ke yang terakhir terhubung, atau ke file yang dipilih dengan `select_file`.
+- Tanpa pilihan eksplisit, perintah dikirim ke plugin yang terakhir terhubung. `select_file` mempertahankan pilihan jika koneksi sesi plugin yang sama pulih. Setelah server atau plugin dijalankan ulang, gunakan `get_status` lalu pilih ulang nomor koneksi dengan `select_file`. Nama yang sama bisa merujuk ke dokumen lain. Input berupa angka saja selalu dianggap ID koneksi. Untuk dokumen bernama angka, gunakan ID yang ditampilkan `get_status`.
+- Jika hasil `get_changes` memuat `omitted`, ulangi panggilan dengan `keep: false` untuk membaca sisanya. Dengan `keep: true`, daftar perubahan tetap tersedia.
 - `get_changes` hanya memantau halaman yang dibuka selama plugin berjalan. Editan Anda yang jatuh tepat saat agent sedang mengubah file (sampai 0,4 detik sesudahnya) bisa terlewat, karena Figma tidak membedakan keduanya.
 - Satu sesi agent pada satu waktu (satu port).
 - Komentar, membaca version history, dan daftar file/project tidak tersedia (itu hanya ada di REST API).

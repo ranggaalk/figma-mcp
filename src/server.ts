@@ -1,13 +1,15 @@
 #!/usr/bin/env bun
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { FigmaBridge } from "./bridge.js";
+import { followRequests, forwardInput, MAX_MESSAGE_BYTES, targetedInput } from "./stdio.js";
 import { catalogStyles, saveCatalog, searchCatalogComponents } from "./catalog.js";
 import { compileSnippet } from "./compile.js";
 import { oneOf, readInputFile, readJsonFile } from "./files.js";
 import { readImageFile } from "./images.js";
-import { loadSkills, type Skill } from "./skills.js";
+import { loadSkills, skillFile, skillText } from "./skills.js";
 import { BUILD_TIMEOUT_MS, DEFAULT_PORT, PLUGIN_TIMEOUT_MARGIN_MS, PLUGIN_VERSION, type ExportResult } from "./protocol.js";
 import { resolveSpecIcons } from "./icons.js";
 import { nodeSpecSchema, updatePropsSchema } from "./spec-schema.js";
@@ -52,18 +54,19 @@ const server = new McpServer(
   { name: "figma-bridge", version: PLUGIN_VERSION },
   {
     instructions: [
-      "Reads and edits the Figma file the user currently has open, through a local plugin (no Figma REST API).",
+      // Codex shows the model only this line, cut at 250 characters, until it looks up a tool.
+      "Designs, edits and reads screens and components in the Figma file the user has open. Call get_skill first: ui-design before designing, restyling or reviewing a screen; design-direction to build it, polish-screen for finishing touches.",
       "Typical loop: get_status to confirm the connection → get_document_info / get_selection / get_node / get_styles to understand the file → build_design to create screens and components, update_nodes to change existing nodes → look at the screenshot (screenshot: true) and fix what is off.",
       "Prefer a dedicated tool over execute_code: edit_layers (delete, move, copy, reorder), create_component_set, define_tokens, fill_from_data (repeat a card or row with data), sync_copy (review or translate all text), link_prototype. execute_code is for what no tool covers; inside it, the `h` helpers give the build_design builder.",
-      "Changing tools report the layout and contrast problems they find in a `check` field; fix them before moving on. On a finished screen run check_design for the full report, fix_design for the findings with one certain answer, and preview_design to see it at other widths, in other modes and with longer text.",
+      "Changing tools report the problems they find in a `check` field; fix them before moving on. On a finished screen run check_design for the full report (layout, contrast, spacing, corners, type), fix_design for the findings with one certain answer, and preview_design to see it at other widths, in other modes and with longer text.",
       "Reuse the file's design system instead of hard-coding values: get_styles lists styles and variables, get_components lists components. In specs, bind colors and spacing with { \"variable\": \"name\" } or { \"style\": \"name\" }, text with textStyle, and place components with type \"instance\". Before renaming, replacing or deleting a token or component, look at find_usages.",
       "From design to code: get_code_context for structure, CSS and token names, export_tokens and export_assets to write files into the project.",
       "The user edits the file too: get_changes tells what changed since you last looked. With several files open, select_file chooses which one gets the commands.",
-      "Before changing a design that already existed (not one you just created), call save_checkpoint so the user can restore it from Figma's version history.",
-      "Every call that changes the document is one undo step for the user, and is rolled back automatically if it fails.",
-      "Large inputs can stay on disk: build_design takes specPath (a .json spec file) instead of spec, and execute_code takes codePath (a .js/.ts file) instead of code, plus dataPath (a .json file that the code reads as `data`). Write the file with your own tools, then pass its path.",
-      "Design know-how ships with this server as skills (get_skill): read design-direction before designing a new screen, design-system before creating tokens or components, accessibility for interactive screens and reviews, ux-writing for interface text.",
-      'If a tool reports that the plugin is not connected, ask the user to run Plugins → Development → "Figma MCP Bridge" in the Figma desktop app.',
+      "Before changing a design you did not just create, call save_checkpoint, so the user can restore it from the version history.",
+      "Avoid simultaneous edits. Failed calls can leave changes. A single undo attempt can also affect concurrent edits. After interruption, match the Command ID in the error or get_status.bridge.recentInterruptions with recentCancellations. Check writeLock and inspect the document before retrying. An edit can commit before its screenshot finishes.",
+      "Large inputs can stay on disk: build_design takes specPath (a .json file) instead of spec, and execute_code takes codePath (a .js/.ts file) instead of code, plus dataPath (a .json file, in scope as `data`).",
+      "Other skills: design-system before creating tokens or components, accessibility for interactive screens and reviews, ux-writing for interface text.",
+      'The link to Figma is a local plugin, not the REST API. If a tool reports that it is not connected, ask the user to run Plugins → Development → "Figma MCP Bridge" in Figma desktop.',
     ].join("\n"),
   },
 );
@@ -81,7 +84,7 @@ server.registerTool(
   {
     title: "Figma connection status",
     description:
-      "Check whether the Figma plugin is connected, and which file, page and selection are active. Call this first.",
+      "Check the active Figma file, page and selection, recent cancellations by command id and any edit lock waiting for Figma setters. Call this first.",
     annotations: { readOnlyHint: true },
   },
   () =>
@@ -161,10 +164,11 @@ server.registerTool(
   {
     title: "Check a design for problems",
     description: [
-      "Inspect a frame (and everything in it) for common problems, each with the node id, its layer path and a suggested fix:",
+      "Measure a frame and everything in it, and list what is off, each with the node id, its layer path, the numbers and a suggested fix. These are measurements, not a verdict: no findings does not mean the design is good, so look at a screenshot too.",
       "- error: text that does not fit its fixed box, fonts that are not installed",
-      "- warning: content cut off by a clipping frame or sticking out of its auto-layout parent, layers lying completely outside their frame, auto-layout frames left at Figma's 100 px default size, text contrast below WCAG AA, borders and icons of controls below 3:1, touch targets under 24 px, colors equal to a design token but not linked to it, copies that still show the colors of another variable mode (Light/Dark)",
-      "- info: colors outside the file's palette, text without a text style, default layer names (\"Frame 12\"), touch targets under 44 px on phone screens",
+      "- warning: content cut off or sticking out of its parent, layers outside their frame, frames left at Figma's 100 px default size, text contrast below WCAG AA, borders and icons of controls below 3:1, touch targets under 24 px, colors equal to a design token but not linked to it, copies that show another variable mode, content that eats into the padding, rows whose text starts 1-4 px off the line of the others",
+      "- info: colors outside the palette, text without a text style, numbers equal to a token but not linked, default layer names, touch targets under 44 px on phones; and craft: corners that do not nest, groups no further apart than their contents, cards or icons of one kind with slightly different numbers, text under 12 px, fills nobody can see, two largest texts that compete, three or more small labels in spaced-out capitals, repeated headings, mixed year formats. Craft findings can be on purpose: judge each one.",
+      'The full report adds measured: the gaps, paddings (top right bottom left), radii, text and icon sizes in use, most frequent first ("16×9" is 16 px, nine times).',
       "Contents of component instances are checked in their main component. fix_design repairs the findings that have one certain answer.",
     ].join("\n"),
     inputSchema: {
@@ -250,7 +254,7 @@ server.registerTool(
     title: "Save this file as a library catalog",
     description:
       "Run this in a library file (one whose components and styles are published to a team library). It saves their names, keys and properties on this computer, so get_components and get_styles in other files can find them and build_design can import them by key. Only published items can be imported elsewhere; each entry shows its publish status.",
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   () =>
     guarded(async () => {
@@ -282,7 +286,7 @@ server.registerTool(
       "Put a PNG, JPEG or GIF from this computer into Figma: as a new rectangle at its natural size (or scaled to width), or as the fill of an existing node. Returns an imageHash to reuse in build_design / update_nodes as fill: { \"image\": \"<imageHash>\" }. Windows paths (C:\\…) are read through /mnt/c.",
     inputSchema: {
       path: z.string().describe("Path to the image file."),
-      nodeId: z.string().optional().describe("Fill this existing node with the image instead of creating a rectangle."),
+      nodeId: z.string().trim().min(1).optional().describe("Fill this existing node with the image instead of creating a rectangle."),
       parentId: z.string().optional().describe("Frame to put the new rectangle in. Default: free space on the current page."),
       width: z.number().positive().optional().describe("Scale the new rectangle to this width, keeping the aspect ratio."),
       scaleMode: z.enum(["fill", "fit", "crop", "tile"]).default("fill").describe("How the image fills its node."),
@@ -291,7 +295,7 @@ server.registerTool(
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
-  ({ path, nodeId, parentId, width, scaleMode, name, screenshot }) =>
+  ({ path, nodeId, parentId, width, scaleMode, name, screenshot }, { signal }) =>
     guarded(async () => {
       const image = await readImageFile(path);
       return resultWithScreenshot(
@@ -307,6 +311,7 @@ server.registerTool(
             screenshot,
           },
           BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS,
+          signal,
         ),
       );
     }),
@@ -379,7 +384,7 @@ server.registerTool(
       "- `figma.setCurrentPageAsync` does not finish while the Figma window is hidden (get_status: figmaWindowVisible). Work on another page through `page.loadAsync()` and `page.appendChild()` instead of switching to it.",
       "- Do not call `figma.closePlugin()` (it disconnects this bridge) or `figma.commitUndo()` / `figma.triggerUndo()` (the bridge manages undo). Code that does is rejected.",
       "",
-      "Each call is one undo step in Figma (more when it sets devStatus or adds component properties: Figma ends the step there). If the code throws or times out, anything in it that is still waiting is stopped and every change it made is rolled back automatically, so the file is unchanged and you can fix the code and run it again. Prefer several small calls over one very large script.",
+      "Edits sent together run in the order they were sent. Use explicit node IDs in parallel calls. A script that may read the selection does not start if the user or an overlapping edit in the same file changed it, and no script starts if the page changed. Scripts that write Dev Mode status or component properties can leave several undo steps and skip automatic undo. Await all work before returning. The timeout includes queue time. Inspect the file after any interruption before retrying.",
       "",
       "Files instead of long arguments: `codePath` runs the code in a .js, .mjs or .ts file (give it instead of `code`), and `dataPath` reads a .json file and puts its parsed content in scope as `data`, so a large spec or data set never has to be typed into the call, e.g. `for (const spec of data.screens) await h.build(spec);`.",
     ].join("\n"),
@@ -399,14 +404,14 @@ server.registerTool(
         .min(1000)
         .max(300_000)
         .default(30_000)
-        .describe("How long to wait for the code to finish."),
+        .describe("Time limit in milliseconds, including time waiting for earlier edits."),
       screenshot: screenshotSchema.describe(
         "Also return a PNG of the top-level frame containing the first node the code returns (or the selection).",
       ),
     },
     annotations: { readOnlyHint: false, destructiveHint: true },
   },
-  ({ code, codePath, dataPath, timeoutMs, screenshot }) =>
+  ({ code, codePath, dataPath, timeoutMs, screenshot }, { signal }) =>
     guarded(async () => {
       oneOf(code, codePath, "code", "codePath");
       const source = code ?? (await readInputFile(codePath as string, "codePath", [".js", ".mjs", ".ts"])).text;
@@ -414,7 +419,7 @@ server.registerTool(
       if (!bridge.connected) throw new Error(bridge.notConnectedMessage());
       const compiled = await compileSnippet(source, dataJson);
       return resultWithScreenshot(
-        await bridge.request("execute_code", { compiled, timeoutMs, screenshot }, timeoutMs + PLUGIN_TIMEOUT_MARGIN_MS),
+        await bridge.request("execute_code", { compiled, timeoutMs, screenshot }, timeoutMs + PLUGIN_TIMEOUT_MARGIN_MS, signal),
       );
     }),
 );
@@ -424,11 +429,12 @@ server.registerTool(
   {
     title: "Build a design from a spec",
     description: [
-      "Create a frame (screen, card, component…) and everything inside it from one JSON spec, in a single undo step. The whole spec is checked before anything is created; errors name the exact path, e.g. spec.children[2].fill.",
+      "Designing or restyling a screen? Read the ui-design skill with get_skill first.",
+      "Create a frame (screen, card, component…) and everything inside it from one JSON spec, normally in one undo step. The whole spec is checked before anything is created; errors name the exact path, e.g. spec.children[2].fill.",
       "",
       "Node types: frame (auto layout by default), component, instance, text, rect, ellipse, line (divider) and svg (icons, by Lucide name or as markup).",
       "Frames are vertical auto layout unless layout says otherwise, and hug their content; use width/height \"fill\" to stretch inside an auto-layout parent. For cards in rows and columns use layout \"grid\" with columns. Fonts are loaded for you (default Inter, size 16).",
-      "Without parentId the result is placed in empty space on the current page, selected and scrolled into view. With parentId it is added inside that frame (at index, or last).",
+      "Without parentId the result is placed in empty space on the current page. Automatic selection and scrolling are skipped if a script is waiting or the view changed, and the selection is taken back for a script that was sent before the build finished. With parentId it is added inside that frame (at index, or last).",
       "",
       "Example:",
       '{"type":"frame","name":"Card","width":360,"padding":24,"gap":12,"fill":"#FFFFFF","radius":16,"stroke":"#E2E8F0","shadow":{"y":4,"blur":16,"color":"#0F172A14"},"children":[',
@@ -454,7 +460,7 @@ server.registerTool(
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
-  ({ spec, specPath, parentId, index, screenshot }) =>
+  ({ spec, specPath, parentId, index, screenshot }, { signal }) =>
     guarded(async () => {
       oneOf(spec, specPath, "spec", "specPath");
       const root = spec ?? (await readSpecFile(specPath as string));
@@ -463,6 +469,7 @@ server.registerTool(
           "build_design",
           { spec: resolveSpecIcons(root), parentId: optionalId(parentId), index, screenshot },
           BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS,
+          signal,
         ),
       );
     }),
@@ -473,8 +480,8 @@ server.registerTool(
   {
     title: "Change existing nodes",
     description: [
-      "Change properties of existing nodes using the build_design format, in a single undo step. All updates are checked before any is applied.",
-      "Which props apply depends on the node: frames take layout/gap/padding/align/fill/stroke/radius/shadow…, text takes text/spans/font/weight/size/color/align…, shapes take fill/stroke/radius. width/height/name/x/y/opacity/visible work on all.",
+      "Change properties of existing nodes using the build_design format, normally in one undo step. All updates are checked before any is applied.",
+      "Which props apply depends on the node: frames take layout/gap/padding/align/fill/stroke/radius/shadow…, text takes text/spans/font/weight/size/color/align…, shapes take fill/stroke/radius, icons take color and strokeWeight (lines). width/height/name/x/y/opacity/visible work on all.",
       'When turning on layout for a frame that had none, also give width/height ("hug" to fit the content): Figma otherwise keeps the cross-axis size fixed, which can cut content off.',
       'Example: {"updates":[{"nodeId":"12:34","props":{"fill":"#F8FAFC","padding":[16,24]}},{"nodeId":"12:40","props":{"text":"Save changes","weight":600}}]}',
     ].join("\n"),
@@ -491,13 +498,14 @@ server.registerTool(
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
-  ({ updates, screenshot }) =>
+  ({ updates, screenshot }, { signal }) =>
     guarded(async () =>
       resultWithScreenshot(
         await bridge.request(
           "update_nodes",
           { updates: updates.map((u) => ({ ...u, nodeId: normalizeNodeId(u.nodeId) })), screenshot },
           BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS,
+          signal,
         ),
       ),
     ),
@@ -515,9 +523,9 @@ server.registerTool(
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
   },
-  ({ title, description }) =>
+  ({ title, description }, { signal }) =>
     guarded(async () =>
-      textResult(await bridge.request("save_checkpoint", { title, description }, 60_000 + PLUGIN_TIMEOUT_MARGIN_MS)),
+      textResult(await bridge.request("save_checkpoint", { title, description }, 60_000 + PLUGIN_TIMEOUT_MARGIN_MS, signal)),
     ),
 );
 
@@ -532,9 +540,9 @@ registerSessionTools(context);
 const skills = loadSkills();
 const skillByName = new Map(skills.map((skill) => [skill.name, skill]));
 
-function skillText(name: string): string {
+function skillBody(name: string): string {
   const skill = skillByName.get(name);
-  return skill ? skill.body : `(The ${name} skill is not installed with this server.)`;
+  return skill ? skillText(skill) : `(The ${name} skill is not installed with this server.)`;
 }
 
 function promptResult(description: string, text: string) {
@@ -549,16 +557,31 @@ if (skills.length > 0) {
     {
       title: "Read a design skill",
       description: [
-        "Design know-how written for this bridge, in Markdown. Call without a name to list the skills; call with a name to read one before starting that kind of work:",
+        "Design know-how written for this bridge, in Markdown. Read one before starting that kind of work, above all before designing or polishing a screen. Call without a name to list the skills, with a name to read one, and with name and file to read a file that the skill refers to:",
         ...skills.map((skill) => `- ${skill.name}: ${skill.description}`),
       ].join("\n"),
-      inputSchema: { name: z.enum(names).optional().describe("Skill to read. Leave out to list them.") },
+      inputSchema: {
+        name: z.enum(names).optional().describe("Skill to read. Leave out to list them."),
+        file: z.string().optional().describe('A file the skill refers to, e.g. "references/direction.md" of ui-design. Leave out to read the skill itself.'),
+      },
       annotations: { readOnlyHint: true },
     },
-    ({ name }) =>
+    ({ name, file }) =>
       guarded(async () => {
-        if (!name) return textResult({ skills: skills.map(({ name, description, uri }) => ({ name, description, uri })) });
-        return { content: [{ type: "text", text: skillText(name) }] };
+        if (!name) {
+          if (file) throw new Error("Pass the name of the skill that the file belongs to.");
+          return textResult({
+            skills: skills.map(({ name, description, uri, files }) => ({ name, description, uri, ...(files.length ? { files: files.map(({ path }) => path) } : {}) })),
+          });
+        }
+        if (!file) return { content: [{ type: "text", text: skillBody(name) }] };
+        const skill = skillByName.get(name)!;
+        const found = skillFile(skill, file);
+        if (!found) {
+          const known = skill.files.map(({ path }) => path).join(", ");
+          throw new Error(`${name} has no file "${file}". ${known ? `It has: ${known}.` : "It is one text: call get_skill with the name alone."}`);
+        }
+        return { content: [{ type: "text", text: found.text }] };
       }),
   );
 
@@ -567,8 +590,16 @@ if (skills.length > 0) {
       `skill-${skill.name}`,
       skill.uri,
       { title: `Skill: ${skill.name}`, description: skill.description, mimeType: "text/markdown" },
-      async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: skill.body }] }),
+      async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: skillText(skill) }] }),
     );
+    for (const file of skill.files) {
+      server.registerResource(
+        `skill-${skill.name}-${file.path}`,
+        file.uri,
+        { title: `Skill: ${skill.name}, ${file.path}`, description: `Part of the ${skill.name} skill.`, mimeType: "text/markdown" },
+        async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: file.text }] }),
+      );
+    }
   }
 
   const target = (nodeId: string | undefined) =>
@@ -593,13 +624,14 @@ if (skills.length > 0) {
           brief,
           platform ? `\nPlatform: ${platform}` : "",
           "",
-          "Follow the design-direction skill below: understand the job, read the file's design system, write a short plan, build with build_design using the file's variables, styles and components, then review the screenshot and the check results and fix what is off.",
+          "Follow the ui-design skill below for what to design: the facts, one idea from the subject, the style, the states. Read the files it names with get_skill.",
+          "Then read design-direction with get_skill for how to build it: read the file's design system, write a short plan, build with build_design using the file's variables, styles and components, review the screenshot and the check results and fix what is off.",
           "Apply the accessibility and ux-writing skills to what you build (read them with get_skill).",
           "Finish by reporting what you built (frame name and id), the main decisions, your assumptions, and anything you could not verify.",
           "",
           "---",
           "",
-          skillText("design-direction"),
+          skillBody("ui-design"),
         ].join("\n"),
       ),
   );
@@ -625,7 +657,32 @@ if (skills.length > 0) {
           "",
           "---",
           "",
-          skillText("accessibility"),
+          skillBody("accessibility"),
+        ].join("\n"),
+      ),
+  );
+
+  server.registerPrompt(
+    "polish_screen",
+    {
+      title: "Polish a screen",
+      description: "Make an existing screen look crafted instead of generic, on a copy next to the original, without changing its content.",
+      argsSchema: {
+        nodeId: z.string().optional().describe("Frame to polish. Default: the current selection."),
+        notes: z.string().optional().describe('What matters to you, for example "keep the uppercase labels" or "change it in place".'),
+      },
+    },
+    ({ nodeId, notes }) =>
+      promptResult(
+        "Polish a screen",
+        [
+          `Polish ${target(nodeId)} in the open Figma file: repair the craft (spacing, corners, alignment, icons, type) and keep its content and character.`,
+          notes ? `\nNotes: ${notes}\n` : "",
+          "Follow the polish-screen skill below. Leave the original untouched and polish a copy next to it, unless the notes ask for the change in place. Finish with the report it describes, with the name and id of each frame that is left.",
+          "",
+          "---",
+          "",
+          skillBody("polish-screen"),
         ].join("\n"),
       ),
   );
@@ -649,7 +706,7 @@ if (skills.length > 0) {
           "",
           "---",
           "",
-          skillText("design-system"),
+          skillBody("design-system"),
         ].join("\n"),
       ),
   );
@@ -674,11 +731,34 @@ if (skills.length > 0) {
           "",
           "---",
           "",
-          skillText("ux-writing"),
+          skillBody("ux-writing"),
         ].join("\n"),
       ),
   );
 }
 
 bridge.start();
-await server.connect(new StdioServerTransport());
+// Without a handler the SDK drops malformed messages and stdin errors silently.
+server.server.onerror = (error) => console.error("[figma-bridge] MCP:", error.message.slice(0, 300));
+const input = targetedInput(bridge, (id, bytes) => {
+  const message =
+    `This request has ${bytes} bytes; the limit over stdio is ${MAX_MESSAGE_BYTES}. It was not run. ` +
+    "Write large input to a file and pass codePath, dataPath or specPath.";
+  console.error("[figma-bridge]", message);
+  if (id !== undefined) void transport.send({ jsonrpc: "2.0", id, error: { code: ErrorCode.InvalidRequest, message } });
+});
+const transport = new StdioServerTransport(input, process.stdout, { maxBufferSize: MAX_MESSAGE_BYTES });
+await server.connect(transport);
+const answered = followRequests(bridge, transport);
+// The client is gone once stdin ends. Finish what it asked for, then leave the
+// port to the next session. Without this the process would hold it for good.
+input.once("end", async () => {
+  await answered();
+  bridge.stop();
+  await server.close();
+  // Nothing should be left to wait for. If something is, stop once the replies are out.
+  process.stdout.write("", () => setTimeout(() => process.exit(0), 1000).unref());
+});
+// Replies to a client that is gone fail here. The end of stdin does the rest.
+process.stdout.on("error", (error) => console.error("[figma-bridge] stdout:", error.message));
+forwardInput(process.stdin, input, transport);

@@ -16,8 +16,11 @@ import {
   weightOfStyle,
   type FontRequest,
 } from "./fonts";
+import { hasPaint, isIcon, setLineWeight } from "./icons";
+import { instanceAround } from "./layers";
 import { findComponent, findStyle, findVariable, textLayerNames, type ComponentLike, type StyleKind } from "./library";
 import { parseColor, shadowEffect, solid, SHADOW_KEYS, type ShadowSpec } from "./paint";
+import { Run } from "./run";
 import { errorMessage, safe, type Json } from "./util";
 import { boolean, checkKeys, fail, isObject, letterSpacing, lineHeight, number, oneOf, SpecError, string, wholeNumber } from "./validate";
 
@@ -42,9 +45,10 @@ const TEXT_KEYS = [
   "letterSpacing",
   "align",
   "decoration",
+  "textCase",
   "textStyle",
 ];
-const SPAN_KEYS = ["text", "font", "weight", "italic", "size", "color", "decoration"];
+const SPAN_KEYS = ["text", "font", "weight", "italic", "size", "color", "decoration", "textCase"];
 const INSTANCE_KEYS = ["variant", "props", "texts"];
 const without = (keys: string[], ...removed: string[]) => keys.filter((key) => removed.indexOf(key) === -1);
 
@@ -56,7 +60,7 @@ const SPEC_KEYS: Record<string, string[]> = {
   rect: ["type", ...COMMON_KEYS, ...BOX_KEYS],
   ellipse: ["type", ...COMMON_KEYS, ...without(BOX_KEYS, "radius")],
   line: ["type", ...COMMON_KEYS, ...without(BOX_KEYS, "radius")],
-  svg: ["type", ...COMMON_KEYS, "svg", "color"],
+  svg: ["type", ...COMMON_KEYS, "svg", "color", "strokeWeight"],
   instance: ["type", ...COMMON_KEYS, "component", ...INSTANCE_KEYS],
 };
 
@@ -129,6 +133,7 @@ const DECORATION: Record<string, "NONE" | "UNDERLINE" | "STRIKETHROUGH"> = {
   underline: "UNDERLINE",
   strikethrough: "STRIKETHROUGH",
 };
+const TEXT_CASE: Record<string, "ORIGINAL" | "UPPER" | "LOWER" | "TITLE"> = { none: "ORIGINAL", upper: "UPPER", lower: "LOWER", title: "TITLE" };
 const SCALE_MODES: Record<string, "FILL" | "FIT" | "CROP" | "TILE"> = { fill: "FILL", fit: "FIT", crop: "CROP", tile: "TILE" };
 /** How a node follows its parent's edges when the parent is resized. */
 const CONSTRAINTS: Record<"horizontal" | "vertical", Record<string, ConstraintType>> = {
@@ -272,6 +277,7 @@ interface SpanPlan {
   size?: number;
   fills?: PaintPlan;
   decoration?: TextDecoration;
+  textCase?: TextCase;
 }
 
 interface TextPlan {
@@ -285,6 +291,7 @@ interface TextPlan {
   letterSpacing?: LetterSpacing;
   align?: "LEFT" | "CENTER" | "RIGHT" | "JUSTIFIED";
   decoration?: TextDecoration;
+  textCase?: TextCase;
 }
 
 interface InstancePlan {
@@ -331,6 +338,8 @@ interface Plan {
   text?: TextPlan;
   svg?: string;
   svgColor?: PaintPlan;
+  /** Icons: the weight every line ends up with, whatever the icon is scaled by. */
+  lineWeight?: number;
   instance?: InstancePlan;
   children?: Plan[];
   /** Grid only: where each child goes, when the grid cannot simply flow. */
@@ -435,6 +444,11 @@ function planNumber(value: unknown, path: string, resources: Resources, min = 0)
     return { variable: resources.requestVariable(string(value.variable, `${path}.variable`), "FLOAT", path) };
   }
   return number(value, path, min);
+}
+
+function planLineWeight(value: unknown, path: string): number {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  fail(path, `must be a number of pixels above 0, such as 1.5${isObject(value) ? " (the lines of an icon cannot use a variable)" : ""}, got ${JSON.stringify(value)}`);
 }
 
 function planCommon(spec: Record<string, any>, plan: Plan, ctx: Context): void {
@@ -586,7 +600,7 @@ function planFrame(spec: Record<string, any>, plan: Plan, ctx: Context): void {
   if (spec.clip !== undefined) plan.clip = boolean(spec.clip, `${path}.clip`);
 }
 
-const STYLE_CONFLICTS = ["font", "weight", "italic", "size", "lineHeight", "letterSpacing"];
+const STYLE_CONFLICTS = ["font", "weight", "italic", "size", "lineHeight", "letterSpacing", "textCase"];
 
 function planText(spec: Record<string, any>, plan: Plan, ctx: Context): void {
   const { path } = plan;
@@ -600,7 +614,7 @@ function planText(spec: Record<string, any>, plan: Plan, ctx: Context): void {
 
   if (spec.textStyle !== undefined) {
     for (const key of STYLE_CONFLICTS) {
-      if (spec[key] !== undefined) fail(`${path}.${key}`, 'textStyle already sets the font, size, line height and letter spacing; remove this or the textStyle');
+      if (spec[key] !== undefined) fail(`${path}.${key}`, 'textStyle already sets the font, size, line height, letter spacing and text case; remove this or the textStyle');
     }
     text.textStyle = resources.requestStyle(string(spec.textStyle, `${path}.textStyle`), "TEXT", `${path}.textStyle`);
   }
@@ -639,6 +653,7 @@ function planText(spec: Record<string, any>, plan: Plan, ctx: Context): void {
   if (spec.letterSpacing !== undefined) text.letterSpacing = letterSpacing(spec.letterSpacing, `${path}.letterSpacing`);
   if (spec.align !== undefined) text.align = oneOf(spec.align, TEXT_ALIGN, `${path}.align`);
   if (spec.decoration !== undefined) text.decoration = oneOf(spec.decoration, DECORATION, `${path}.decoration`);
+  if (spec.textCase !== undefined) text.textCase = oneOf(spec.textCase, TEXT_CASE, `${path}.textCase`);
 
   if (spec.spans !== undefined) {
     if (!Array.isArray(spec.spans) || spec.spans.length === 0) fail(`${path}.spans`, 'must be a non-empty array of { "text": … }');
@@ -670,6 +685,7 @@ function planText(spec: Record<string, any>, plan: Plan, ctx: Context): void {
       if (span.size !== undefined) out.size = number(span.size, `${spanPath}.size`, 1, 1000);
       if (span.color !== undefined) out.fills = planPaint(span.color, `${spanPath}.color`, resources, { style: false });
       if (span.decoration !== undefined) out.decoration = oneOf(span.decoration, DECORATION, `${spanPath}.decoration`);
+      if (span.textCase !== undefined) out.textCase = oneOf(span.textCase, TEXT_CASE, `${spanPath}.textCase`);
       return out;
     });
     text.characters = characters;
@@ -957,6 +973,7 @@ function planNode(spec: unknown, path: string, ctx: Context): Plan {
       plan.svg = string(spec.svg, `${path}.svg`);
       if (!/<svg[\s>]/i.test(plan.svg)) fail(`${path}.svg`, "must be SVG markup starting with <svg");
       if (spec.color !== undefined) plan.svgColor = planPaint(spec.color, `${path}.color`, ctx.resources);
+      if (spec.strokeWeight !== undefined) plan.lineWeight = planLineWeight(spec.strokeWeight, `${path}.strokeWeight`);
       planSize(spec, plan, ctx);
       break;
     case "instance":
@@ -967,11 +984,28 @@ function planNode(spec: unknown, path: string, ctx: Context): Plan {
   return plan;
 }
 
+/**
+ * An icon in an instance follows its main component. That is the place to change it: one instance
+ * with other lines is no better than what this is meant to fix, and Figma does not resize layers there.
+ */
+async function failInInstance(node: SceneNode, path: string): Promise<never> {
+  const around = instanceAround(node);
+  const instance = around || (node as InstanceNode);
+  const main = await instance.getMainComponentAsync();
+  // "I12:3;4:5" is layer 4:5 of the main component.
+  const source = main && !main.remote ? await figma.getNodeByIdAsync(around ? (node.id.split(";").pop() as string) : main.id) : null;
+  const where = `this icon is ${around ? "inside an" : "an"} instance of "${(main || instance).name}"`;
+  fail(path, source ? `${where}; change it in the main component instead (nodeId "${source.id}"), and every instance follows` : `${where}, whose main component is not in this file; change it there, or detach the instance`);
+}
+
 function planUpdate(node: SceneNode, props: unknown, path: string, resources: Resources): Plan {
   const kind = kindOfNode(node);
   if (!kind) fail(path, `nodes of type ${node.type} cannot be updated with props; use execute_code`);
   if (!isObject(props)) fail(`${path}.props`, "must be an object of properties to change");
-  checkKeys(props, UPDATE_KEYS[kind], `${path}.props`, `a ${node.type} node`);
+  // To Figma a placed icon is a frame like any other. Its color, size and strokeWeight mean the drawing.
+  const drawing = isIcon(node);
+  if (props.color !== undefined && !drawing && kind !== "text") fail(`${path}.props.color`, "only texts and icons have a color; use fill for the background of a frame or shape");
+  checkKeys(props, drawing ? [...UPDATE_KEYS[kind], "color"] : UPDATE_KEYS[kind], `${path}.props`, `a ${node.type} node`);
   const parent = node.parent;
   const ctx: Context = {
     parentLayout: parent && parent.type !== "PAGE" && isAutoLayout(parent) ? ((parent as FrameNode).layoutMode as Layout) : "NONE",
@@ -979,10 +1013,26 @@ function planUpdate(node: SceneNode, props: unknown, path: string, resources: Re
     existing: node,
     resources,
   };
-  const plan: Plan = { path: `${path}.props`, kind };
+  // For size and strokeWeight that holds unless this call gives it a border or auto layout: then it is a frame from now on.
+  const sizeKey = props.width !== undefined ? "width" : props.height !== undefined ? "height" : undefined;
+  const given = (value: unknown) => value !== undefined && value !== null && value !== "none";
+  const asFrame = given(props.stroke) || given(props.layout) || given(props.fill);
+  const icon = !asFrame && (sizeKey !== undefined || props.strokeWeight !== undefined) && drawing;
+  const lines = icon && props.strokeWeight !== undefined;
+  // With a fill of its own it is a surface that may take any shape, and a drawing that is not square may be a
+  // sparkline or a rule. Instances resize the way their component says.
+  const scales = icon && sizeKey !== undefined && kind !== "instance" && !hasPaint(node.fills) && Math.abs(node.width - node.height) < 1;
+
+  const plan: Plan = { path: `${path}.props`, kind: scales ? "svg" : kind };
+  // Unlike size and lines, another color on one instance is common, and Figma allows it there.
+  if (drawing && props.color !== undefined) plan.svgColor = planPaint(props.color, `${plan.path}.color`, resources);
+  if (lines) plan.lineWeight = planLineWeight(props.strokeWeight, `${plan.path}.strokeWeight`);
+  if ((lines || scales) && (kind === "instance" || instanceAround(node))) {
+    resources.after(() => failInInstance(node, `${plan.path}.${lines ? "strokeWeight" : sizeKey}`));
+  }
   planCommon(props, plan, ctx);
   if (kind === "text") planText(props, plan, ctx);
-  else if (kind !== "group" && kind !== "svg") planBox(props, plan, ctx);
+  else if (kind !== "group" && kind !== "svg") planBox(lines ? { ...props, strokeWeight: undefined } : props, plan, ctx);
   if (kind === "frame" || kind === "component" || kind === "instance") planFrame(props, plan, ctx);
   if (kind === "instance") planInstance(props, plan, ctx);
   planSize(props, plan, ctx);
@@ -1019,12 +1069,6 @@ function applySize(node: SceneNode, plan: Plan, inAutoLayout: boolean): void {
   const fixedW = typeof width === "number" ? width : undefined;
   const fixedH = typeof height === "number" ? height : undefined;
 
-  if (plan.kind === "svg") {
-    const scale = Math.min(fixedW !== undefined ? fixedW / node.width : Infinity, fixedH !== undefined ? fixedH / node.height : Infinity);
-    if (Number.isFinite(scale) && Math.abs(scale - 1) > 0.001) (node as FrameNode).rescale(scale);
-    return;
-  }
-
   const setMode = (axis: "width" | "height", value: Size) => {
     try {
       if (axis === "width") n.layoutSizingHorizontal = sizing(value);
@@ -1033,6 +1077,16 @@ function applySize(node: SceneNode, plan: Plan, inAutoLayout: boolean): void {
       fail(`${plan.path}.${axis}`, `${JSON.stringify(value)} could not be applied: ${errorMessage(err)}`);
     }
   };
+  // Another update in the same call can have given it a layout.
+  if (plan.kind === "svg" && !isAutoLayout(node)) {
+    // An icon that was stretched would go on following its parent instead of its new size.
+    if (inAutoLayout && currentSize(node, "h") === "fill") setMode("width", node.width);
+    if (inAutoLayout && currentSize(node, "v") === "fill") setMode("height", node.height);
+    const scale = Math.min(fixedW !== undefined ? fixedW / node.width : Infinity, fixedH !== undefined ? fixedH / node.height : Infinity);
+    if (Number.isFinite(scale) && Math.abs(scale - 1) > 0.001) (node as FrameNode).rescale(scale);
+    return;
+  }
+
   // Sizing modes exist only on auto-layout frames and their children. A text outside auto layout (in a layout "none"
   // frame or straight on the page) is sized by its auto-resize mode in step 3: setting a mode on it makes Figma throw
   // "node must be an auto-layout frame or a child of an auto-layout frame".
@@ -1054,10 +1108,20 @@ function applySize(node: SceneNode, plan: Plan, inAutoLayout: boolean): void {
   if (node.type === "TEXT") {
     node.textAutoResize = effectiveH !== "hug" ? "NONE" : effectiveW === "hug" ? "WIDTH_AND_HEIGHT" : "HEIGHT";
   }
-  // 4. Finally the HUG and FILL modes.
+  // 4. Finally the HUG and FILL modes. resize() fixes both axes, also the one nobody asked to
+  //    change: that one goes back, or the frame would cut off its content as soon as it grows.
   if (canSetModes) {
-    if (width === "hug" || width === "fill") setMode("width", width);
-    if (height === "hug" || height === "fill") setMode("height", height);
+    const restore = (axis: "width" | "height", asked: Size | undefined, wanted: Size) => {
+      if (wanted !== "hug" && wanted !== "fill") return;
+      if (asked === undefined) {
+        // A hugging text got its box back in step 3.
+        if (node.type === "TEXT" && wanted === "hug") return;
+        if (currentSize(node, axis === "width" ? "h" : "v") === wanted) return;
+      }
+      setMode(axis, wanted);
+    };
+    restore("width", width, effectiveW);
+    restore("height", height, effectiveH);
   }
 }
 
@@ -1068,8 +1132,8 @@ async function applyPaint(node: any, field: "fills" | "strokes", plan: PaintPlan
     node[field] = [figma.variables.setBoundVariableForPaint(solid(parseColor("#000000")), "color", resources.variable(plan.variable))];
   } else {
     const id = resources.style(plan.style).id;
-    if (field === "fills") await node.setFillStyleIdAsync(id);
-    else await node.setStrokeStyleIdAsync(id);
+    if (field === "fills") await Run.write(node.setFillStyleIdAsync(id));
+    else await Run.write(node.setStrokeStyleIdAsync(id));
   }
 }
 
@@ -1100,7 +1164,7 @@ async function applyBox(node: SceneNode, plan: Plan, creating: boolean, resource
     }
   }
   if (plan.effects !== undefined) n.effects = plan.effects;
-  if (plan.effectStyle !== undefined) await n.setEffectStyleIdAsync(resources.style(plan.effectStyle).id);
+  if (plan.effectStyle !== undefined) await Run.write(n.setEffectStyleIdAsync(resources.style(plan.effectStyle).id));
 }
 
 function applyFrame(node: FrameNode | ComponentNode | InstanceNode, plan: Plan, resources: Resources): void {
@@ -1189,7 +1253,7 @@ async function applyText(node: TextNode, text: TextPlan, resources: Resources): 
     const style = resources.style(text.textStyle) as TextStyle;
     // Switch to the style's (loaded) font before linking, then set the text.
     if (node.characters.length === 0) node.fontName = style.fontName;
-    await node.setTextStyleIdAsync(style.id);
+    await Run.write(node.setTextStyleIdAsync(style.id));
   }
   if (text.font) node.fontName = resources.font(text.font);
   if (text.characters !== undefined) node.characters = text.characters;
@@ -1198,6 +1262,7 @@ async function applyText(node: TextNode, text: TextPlan, resources: Resources): 
   if (text.letterSpacing !== undefined) node.letterSpacing = text.letterSpacing;
   if (text.align !== undefined) node.textAlignHorizontal = text.align;
   if (text.decoration !== undefined) node.textDecoration = text.decoration;
+  if (text.textCase !== undefined) node.textCase = text.textCase;
   if (text.fills !== undefined) await applyPaint(node, "fills", text.fills, resources);
   if (text.spans) {
     let offset = 0;
@@ -1215,6 +1280,7 @@ async function applyText(node: TextNode, text: TextPlan, resources: Resources): 
         node.setRangeFills(start, end, paints);
       }
       if (span.decoration !== undefined) node.setRangeTextDecoration(start, end, span.decoration);
+      if (span.textCase !== undefined) node.setRangeTextCase(start, end, span.textCase);
     }
   }
 }
@@ -1327,6 +1393,8 @@ async function buildPlan(
   // Absolute positioning first: it decides whether FILL is allowed.
   if (plan.absolute) (node as FrameNode).layoutPositioning = "ABSOLUTE";
   applySize(node, plan, isAutoLayout(parent) && parent.type !== "PAGE" && !plan.absolute);
+  // Scaling an icon scales its lines too, so their weight comes last.
+  if (plan.lineWeight !== undefined) setLineWeight(node, plan.lineWeight);
   if (plan.x !== undefined) node.x = plan.x;
   if (plan.y !== undefined) node.y = plan.y;
   applyConstraints(node, plan);
@@ -1370,7 +1438,7 @@ export interface BuildResult {
   created: CreatedNode[];
 }
 
-export async function buildDesign(params: { spec: unknown; parentId?: string; index?: number }): Promise<BuildResult> {
+export async function buildDesign(params: { spec: unknown; parentId?: string; index?: number }, beginWrite?: () => void): Promise<BuildResult> {
   const parent = await resolveParent(params.parentId);
   if (params.index !== undefined) {
     const max = parent.children.length;
@@ -1383,6 +1451,7 @@ export async function buildDesign(params: { spec: unknown; parentId?: string; in
 
   const spot = parent.type === "PAGE" && plan.x === undefined && plan.y === undefined ? freeSpot(parent as PageNode) : undefined;
   const created: CreatedNode[] = [];
+  beginWrite?.();
   const root = await buildPlan(plan, parent, params.index, resources, created);
   if (spot) {
     root.x = spot.x;
@@ -1394,6 +1463,7 @@ export async function buildDesign(params: { spec: unknown; parentId?: string; in
 export async function updateNodes(
   updates: unknown,
   pathOf: (index: number) => string = (index) => `updates[${index}]`,
+  beginWrite?: () => void,
 ): Promise<SceneNode[]> {
   if (!Array.isArray(updates) || updates.length === 0) fail("updates", 'must be a non-empty array of { "nodeId": …, "props": { … } }');
   const resources = new Resources();
@@ -1411,10 +1481,12 @@ export async function updateNodes(
   }
   await resources.resolve();
 
+  beginWrite?.();
   for (const { node, plan } of items) {
     applyCommon(node, plan);
     if (node.type === "TEXT") await applyText(node, plan.text as TextPlan, resources);
     else await applyBox(node, plan, false, resources);
+    if (plan.svgColor) await recolor(node, plan.svgColor, resources);
     if (node.type === "FRAME" || node.type === "COMPONENT" || node.type === "INSTANCE" || node.type === "COMPONENT_SET") {
       applyFrame(node as FrameNode, plan, resources);
     }
@@ -1425,6 +1497,8 @@ export async function updateNodes(
     applySize(node, plan, !!parent && parent.type !== "PAGE" && isAutoLayout(parent) && (node as any).layoutPositioning !== "ABSOLUTE");
     applyConstraints(node, plan);
   }
+  // After every new size: the same icon may be listed twice, once for each.
+  for (const { node, plan } of items) if (plan.lineWeight !== undefined) setLineWeight(node, plan.lineWeight);
   return items.map((item) => item.node);
 }
 

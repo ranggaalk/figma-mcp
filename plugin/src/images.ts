@@ -9,7 +9,7 @@ export interface PlacedImage {
   json: Json;
 }
 
-export async function placeImage(params: CommandParams["place_image"]): Promise<PlacedImage> {
+export async function placeImage(params: CommandParams["place_image"], beginWrite: () => void): Promise<PlacedImage> {
   const image = figma.createImage(figma.base64Decode(params.base64));
   const size = await image.getSizeAsync();
   const paint: ImagePaint = { type: "IMAGE", imageHash: image.hash, scaleMode: params.scaleMode, visible: true, opacity: 1, blendMode: "NORMAL" } as ImagePaint;
@@ -18,12 +18,14 @@ export async function placeImage(params: CommandParams["place_image"]): Promise<
   if (params.nodeId) {
     const target = await requireNode(params.nodeId);
     if (!("fills" in target)) throw new Error(`a ${target.type} has no fills, so it cannot show an image`);
+    beginWrite();
     (target as GeometryMixin).fills = [paint];
     node = target as SceneNode;
   } else {
     const parent = await resolveParent(params.parentId);
     // Measure free space before the new rectangle exists, or it would count itself.
     const spot = parent.type === "PAGE" ? freeSpot(parent as PageNode) : undefined;
+    beginWrite();
     const rect = figma.createRectangle();
     rect.name = params.name;
     const scale = params.width ? params.width / size.width : 1;

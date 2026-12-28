@@ -49,14 +49,14 @@ export function registerHandoffTools({ server, bridge, guarded }: ToolContext): 
         outlineText: z.boolean().default(true).describe("SVG: turn text into shapes, so it looks right without the font."),
         overwrite: z.boolean().default(false).describe("Replace existing files that differ."),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
-    ({ nodeIds, directory, format, scales, names, currentColor, outlineText, overwrite }) =>
+    ({ nodeIds, directory, format, scales, names, currentColor, outlineText, overwrite }, { signal }) =>
       guarded(async () => {
         const folder = outputPath(directory);
         let ids = nodeIds?.map(normalizeNodeId);
         if (!ids?.length) {
-          const selected = (await bridge.request("get_selection", { depth: 0 }, READ_TIMEOUT_MS)) as Array<{ id: string }>;
+          const selected = (await bridge.request("get_selection", { depth: 0 }, READ_TIMEOUT_MS, signal)) as Array<{ id: string }>;
           ids = selected.map((node) => node.id);
           if (!ids.length) throw new Error("Nothing is selected in Figma. Pass nodeIds, or ask the user to select the layers to export.");
         }
@@ -69,11 +69,13 @@ export function registerHandoffTools({ server, bridge, guarded }: ToolContext): 
         for (const [i, nodeId] of ids.entries()) {
           let base: string | undefined;
           for (const scale of vector ? [1] : scales) {
+            signal.throwIfAborted();
             try {
               const asset = (await bridge.request(
                 "export_asset",
                 { nodeId, format: format.toUpperCase() as "SVG", scale, outlineText },
                 EXPORT_TIMEOUT_MS,
+                signal,
               )) as AssetResult;
               if (base === undefined) {
                 const wanted = kebab(names?.[i] ?? asset.name) || `layer-${nodeId.replace(/\W+/g, "-")}`;
@@ -90,10 +92,11 @@ export function registerHandoffTools({ server, bridge, guarded }: ToolContext): 
               }
               const path = join(folder, `${base}${scale === 1 ? "" : `@${scale}x`}.${format}`);
               file.path = path;
-              file.status = await writeOutput(path, data, { overwrite });
+              file.status = await writeOutput(path, data, { overwrite, signal });
               file.bytes = data.length;
               files.push(file);
             } catch (err) {
+              signal.throwIfAborted();
               failed.push({ nodeId, ...(scale === 1 ? {} : { scale }), reason: (err as Error).message });
             }
           }
@@ -108,9 +111,9 @@ export function registerHandoffTools({ server, bridge, guarded }: ToolContext): 
     {
       title: "Prepare a screen for developers",
       description:
-        "Mark a screen as ready for development, add notes that show in Dev Mode, and link layers or components to their code. Notes and status are one undo step; links are stored by Figma outside the file's history and may be refused on some plans, which is reported. Notes that are already there are not added twice.",
+        "Mark a screen as ready for development, add notes that show in Dev Mode, and link layers or components to their code. Automatic undo is skipped on failure. Check notes and status before retrying. Figma stores links outside undo history and may refuse them on some plans. Notes that are already there are not added twice.",
       inputSchema: {
-        nodeId: z.string().optional().describe("The screen: a frame directly on the page or in a section. Default: the first selected node."),
+        nodeId: z.string().trim().min(1).optional().describe("The screen: a frame directly on the page or in a section. Default: the first selected node."),
         status: z.enum(["ready", "completed", "none"]).optional().describe('"none" removes the status.'),
         statusNote: z.string().optional().describe("Short text with the status, such as what changed."),
         notes: z
@@ -124,13 +127,13 @@ export function registerHandoffTools({ server, bridge, guarded }: ToolContext): 
           .optional()
           .describe("Behavior the picture does not show: states, limits, keyboard, loading, errors."),
         links: z
-          .array(z.object({ nodeId: z.string().optional().describe("Default: the screen."), url: z.url(), name: z.string().optional() }))
+          .array(z.object({ nodeId: z.string().trim().min(1).optional().describe("Default: the screen."), url: z.url(), name: z.string().optional() }))
           .optional()
           .describe("Links to code, a story or a ticket."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    ({ nodeId, status, statusNote, notes, links }) =>
+    ({ nodeId, status, statusNote, notes, links }, { signal }) =>
       guarded(async () =>
         textResult(
           await bridge.request(
@@ -143,6 +146,7 @@ export function registerHandoffTools({ server, bridge, guarded }: ToolContext): 
               links: links?.map((link) => ({ ...link, nodeId: optionalId(link.nodeId) })),
             },
             BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS,
+            signal,
           ),
         ),
       ),
@@ -153,7 +157,7 @@ export function registerHandoffTools({ server, bridge, guarded }: ToolContext): 
     {
       title: "Connect screens in a prototype",
       description: [
-        "Make layers open other screens, overlays or web pages in Figma's prototype, in one undo step. A new link replaces the layer's earlier link with the same trigger.",
+        "Make layers open other screens, overlays or web pages in Figma's prototype, usually in one undo step. A new link replaces the layer's earlier link with the same trigger.",
         'Example: {"links":[{"from":"1:20","to":"5:2"},{"from":"5:9","action":"back"}],"startAt":"1:2"}',
       ].join("\n"),
       inputSchema: {
@@ -183,7 +187,7 @@ export function registerHandoffTools({ server, bridge, guarded }: ToolContext): 
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    ({ links, startAt, flowName }) =>
+    ({ links, startAt, flowName }, { signal }) =>
       guarded(async () =>
         textResult(
           await bridge.request(
@@ -194,6 +198,7 @@ export function registerHandoffTools({ server, bridge, guarded }: ToolContext): 
               flowName,
             },
             BUILD_TIMEOUT_MS + PLUGIN_TIMEOUT_MARGIN_MS,
+            signal,
           ),
         ),
       ),

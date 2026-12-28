@@ -2,12 +2,13 @@
 // names, components with their properties, texts, and which layers are assets.
 
 import type { CommandParams } from "../../src/protocol";
+import { MAX_ICON } from "./icons";
 import { targetNode, walk } from "./layers";
 import { serializePropertyDefinitions, serializeVariableValue } from "./serialize";
 import { round, safe, type Json } from "./util";
 
 const SHAPES: Record<string, boolean> = { VECTOR: true, BOOLEAN_OPERATION: true, STAR: true, POLYGON: true, LINE: true, ELLIPSE: true, RECTANGLE: true };
-const MAX_ICON = 64;
+const TEXT_TRANSFORM: Record<string, string> = { UPPER: "uppercase", LOWER: "lowercase", TITLE: "capitalize" };
 
 const friendly = (name: string) => (name.lastIndexOf("#") > 0 ? name.slice(0, name.lastIndexOf("#")) : name);
 
@@ -87,7 +88,10 @@ class Reader {
 
   private async cssOf(node: SceneNode): Promise<string | undefined> {
     try {
-      const css = await node.getCSSAsync();
+      const css = { ...(await node.getCSSAsync()) };
+      // The text is given as typed, so the CSS has to say when it shows in capitals.
+      const transform = node.type === "TEXT" && node.textCase !== figma.mixed ? TEXT_TRANSFORM[node.textCase] : undefined;
+      if (transform && !css["text-transform"]) css["text-transform"] = transform;
       return Object.keys(css).map((key) => `${key}: ${css[key]}`).join("; ") || undefined;
     } catch (_) {
       return undefined;
@@ -96,12 +100,13 @@ class Reader {
 
   private describeText(node: TextNode, out: Json): void {
     out.text = node.characters;
-    const segments = safe(() => node.getStyledTextSegments(["fontName", "fontSize", "textDecoration"])) || [];
+    const segments = safe(() => node.getStyledTextSegments(["fontName", "fontSize", "textDecoration", "textCase"])) || [];
     for (const { fontName } of segments) this.fonts[`${fontName.family} ${fontName.style}`] = true;
     if (segments.length > 1) {
       out.spans = segments.map((segment) => {
         const span: Json = { text: segment.characters, font: `${segment.fontName.family} ${segment.fontName.style}`, size: segment.fontSize };
         if (segment.textDecoration !== "NONE") span.decoration = segment.textDecoration.toLowerCase();
+        if (TEXT_TRANSFORM[segment.textCase]) span.textTransform = TEXT_TRANSFORM[segment.textCase];
         return span;
       });
     }
