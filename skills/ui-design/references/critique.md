@@ -28,6 +28,7 @@ These were found by a fresh pair of eyes in designs whose makers had called them
 - The same mark with two meanings in one view (outlined box: "cancelled" here, "free" there).
 - A big number beside a bar that measures something else.
 - The product's name nowhere on the screen.
+- A small illustration of something that could have been shown itself.
 - An empty strip because one column is much shorter than its neighbour.
 - Round buttons of 32 px on a phone.
 - A side list whose notes start at a different x in every row.

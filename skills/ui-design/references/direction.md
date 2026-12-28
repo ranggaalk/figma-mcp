@@ -16,6 +16,7 @@ Good ideas usually join two of these: the object of the subject *is* the control
 
 ## Drawing the idea
 
+- **First ask whether it needs drawing.** In tools the subject is often on hand: the letter, the order, the page being made. Show that, cropped but readable, and point at the part that matters. An illustration in its place is a sticker: it says which topic, not what is going on.
 - **Test**: does it say a fact from the brief, or help to choose? Then it is content, and may be large. Does it only imitate a surface (torn receipt edges, ticket notches, paper texture)? Then it is costume; leave it out.
 - Draw it yourself as SVG or vector shapes: few shapes, true proportions, one stroke weight, the colours of the page. Look at it large on its own before placing it. A clumsy drawing is worse than none; simplify until it is right.
 - Things in a drawing can be read as promises (six machines: one each). Show only what is true.
@@ -58,9 +59,9 @@ Choose the strategy before the hue.
 
 | Strategy | How | Good for |
 | --- | --- | --- |
-| Quiet | neutrals; the main colour only on actions and selection | tools used all day |
+| Quiet | neutrals; the main colour only on actions and selection | tools used all day, apps whose content brings its own colours |
 | Single hue | background to text in tints and shades of one hue | calm products, strong identity with little effort |
-| Colour field | one large area in full colour, the rest plain | a screen with one message, landing pages, mobile homes |
+| Colour field | one large area in full colour, the rest plain | a screen with one message, landing pages; not a tool that has several things to show |
 | Two equals | two colours share the page, each with its own job | comparisons, two parties, playful brands |
 | Data leads | the interface is grey; only data has colour | analytics, monitoring, maps |
 | Picture leads | photos or illustration carry the colour | food, travel, fashion, property |

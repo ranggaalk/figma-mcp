@@ -51,6 +51,10 @@ One subject at a time over the whole screen, because fixing one at a time shows 
 
 Original and result side by side at the same scale. Is the result better at the five-second sentence, or only different? Is something weaker, emptier, harder to find? Put back what got worse. If the honest answer is that a client would not notice the difference, the composition was the problem: go back to step 2 once.
 
+## When they say your own design is not good
+
+The contract above is for their product; here everything the brief leaves open may change. Look again and name the three weakest points, the idea first, before you build. If the idea is weak, take another one: new colours on the same idea are the same design. Put the new version beside the old one, so that they can compare.
+
 ## 5. Report
 
 What leads now and why, which moves, the craft fixes in numbers, what is unchanged on purpose, and anything you would change about the brand or the content if they allowed it.

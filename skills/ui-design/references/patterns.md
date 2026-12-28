@@ -2,7 +2,7 @@
 
 For each: the question it answers, what leads, how it usually fails. Read the one you need.
 
-Dashboard · List or table · Detail · Form · Checkout · Settings and team · Pricing · Landing page · Booking · Tracking · Mobile home · Search and results · Sign-in and onboarding · Chat · Empty, loading, error · Charts
+Dashboard · List or table · Detail · Form · Checkout · Settings and team · Pricing · Landing page · Booking · Tracking · Mobile home · Search and results · Sign-in and onboarding · Chat · Work in progress · Empty, loading, error · Charts
 
 ## Dashboard
 **Question:** is everything all right, and if not, where do I go? **Leads:** the one number or state that changes what the user does today, with its comparison (against plan, last month, the limit).
@@ -59,6 +59,10 @@ Dashboard · List or table · Detail · Form · Checkout · Settings and team ·
 ## Chat
 **Question:** what did it say, and can I trust and steer it? **Leads:** the last answer; the input always in place. Show sources, progress of long work, stop, retry, edit.
 **Fails:** bubbles for long answers; a sparkle icon as the only explanation; no example of what to ask.
+
+## Work in progress (agents, long jobs)
+**Question:** does it need me, and what is it doing right now? **Leads:** the job that waits for an answer, with its question. Then the others as the work itself, marked where something is happening.
+**Fails:** percentages and icons where the work could be seen; approving something that is not shown; a change without its reason beside it; no pause, no way to steer, no look back at earlier steps.
 
 ## Empty, loading, error
 Empty: what will be here, and the one action that fills it. Loading: the shape of what comes, nothing that jumps afterwards. Error: what happened, what is still safe, what to do, in words the user knows. No blame, no codes in front.

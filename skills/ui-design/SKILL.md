@@ -14,7 +14,7 @@ Talk to the user in their language. Paths to `references/` and `scripts/` are re
 | Job | Sounds like | May change | Read |
 | --- | --- | --- | --- |
 | **New** | "buatkan halaman…" | everything the brief leaves open | `references/direction.md` |
-| **Rework** | "looks AI-made / boring", "percantik" | composition, hierarchy, sizes, surfaces | `references/rework.md` |
+| **Rework** | "looks AI-made / boring", "percantik", "kurang bagus" | composition, hierarchy, sizes, surfaces | `references/rework.md` |
 | **Tidy** | "rapikan", and the composition is sound | spacing, corners, alignment, type details | `references/rework.md`, craft passes |
 | **Extend** | a new screen in an existing product | only what the product has no answer for | its own screens and tokens |
 | **Review** | "gimana menurutmu" | nothing; report | `references/critique.md` |
@@ -38,12 +38,15 @@ For Extend, the product's look is the direction. For Rework and Tidy, the idea i
 
 In blind comparisons craft was level, and the design with an idea from its subject won: courts drawn as courts in a booking app, showing the floor, then the players who split the cost, then the tick when paid; six sewing machines joined by one red thread for a course of six called Red Thread. Designs that only avoided clichés were tidy and cool, and mostly lost.
 
+The picture need not be a drawing. An app for watching AI agents work fell flat with small illustrations of each job; it convinced once the real report, table and letter were on the screen, with a cursor where the agent was.
+
 1. **Collect** the subject's objects, places, tools and movements, the meaning of the name, the facts in the brief.
 2. **Find one picture, object or arrangement that tells two or three of those facts without words.** Write down five; keep the one that needs least explaining and could not serve another business. The obvious one may be right.
-3. **Give it work**: to choose, to explain, to confirm, through the whole page. If it can only decorate, look further.
-4. **Compare it with the plain version.** What would an ordinary good screen show at first glance that yours no longer does: a real map, both prices, today's income? Put it back.
-5. **Fit the person.** Inviting for what people join or buy, calm for a tool used all day. Speak to newcomers when they are the customers.
-6. **Then the style**, taken from the idea: type voice, colour, density. Check it for reflexes: for six unrelated products, twice each, one model chose a yellow or amber accent eleven times out of twelve, and deep navy, teal or green eleven times. If the idea does not ask for what is on the list in `references/direction.md`, change it. If it does, keep it: fit comes before being different.
+3. **Show the real thing if it can be shown**: the document, message, photo or table itself, large enough to read. Draw only what has no picture of its own.
+4. **Give it work**: to choose, to explain, to confirm, through the whole page. If it can only decorate, look further.
+5. **Compare it with the plain version.** What would an ordinary good screen show at first glance that yours no longer does: a real map, both prices, today's income? Put it back.
+6. **Fit the person.** Inviting for what people join or buy, calm for a tool used all day. Speak to newcomers when they are the customers.
+7. **Then the style**, taken from the idea: type voice, colour, density. Check it for reflexes: for six unrelated products, twice each, one model chose a yellow or amber accent eleven times out of twelve, and deep navy, teal or green eleven times. If the idea does not ask for what is on the list in `references/direction.md`, change it. If it does, keep it: fit comes before being different.
 
 Tell the user the idea and its reason in two lines. If they asked for options, show two or three ideas first.
 
@@ -53,7 +56,7 @@ Decide once, as tokens. Numbers are in `references/foundations.md`.
 
 - **Type**: one or two families, five or six clear sizes, tabular figures where numbers are compared.
 - **Colour**: neutrals, one main colour, state colours, each with a role. The `make_palette` tool of figma-bridge, or `node scripts/palette.mjs theme <hex>`, makes a light and dark set with checked contrast.
-- **Accent**: the strongest colour goes to one thing per view. Over a fifth of the screen it is a surface.
+- **Accent**: the strongest colour goes to one thing per view and means one thing in the whole product. Over a fifth of the screen it is a surface, and nothing stands out on it.
 - **Space**: gaps inside a group are smaller than gaps between groups.
 - **Separation**: space, then a line, then a tone, then a box. Use the weakest that works.
 
