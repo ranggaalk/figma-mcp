@@ -5,7 +5,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { connectPlugin, jsonOf, loadFonts, makePng, ROOT, startServer, testPort, textOf } from "./helpers.mjs";
+import { connectPlugin, imageOf, jsonOf, loadFonts, makePng, ROOT, startServer, testPort, textOf } from "./helpers.mjs";
 import { createMockFigma } from "./mock-figma.mjs";
 
 const PORT = testPort(3905);
@@ -303,6 +303,52 @@ test("place_image adds image files and returns a reusable hash", async () => {
   writeFileSync(join(FILES, "notes.txt"), "hello");
   const notImage = await server.call("place_image", { path: join(FILES, "notes.txt") });
   assert.match(textOf(notImage), /not a PNG, JPEG or GIF/);
+});
+
+test("the screenshot of place_image shows the new picture", async () => {
+  // Found in Figma: a picture is missing from exports for the first 50 to 150 ms.
+  const shown = (result) => Buffer.from(imageOf(result).data, "base64").toString("latin1").split("picture ").slice(1).map((hash) => hash.slice(0, 40));
+  const picture = (name, width) => {
+    writeFileSync(join(FILES, name), makePng(width, 30));
+    return join(FILES, name);
+  };
+  const place = async (args) => {
+    const result = await server.call("place_image", { screenshot: true, ...args });
+    assert.equal(result.isError, undefined, textOf(result));
+    return result;
+  };
+  try {
+    figma._test.setPictureDelay(150);
+    const depth = figma._test.undoDepth();
+    const alone = await place({ path: picture("one.png", 41) });
+    assert.deepEqual(shown(alone), [jsonOf(alone).imageHash]);
+    assert.equal(figma._test.undoDepth(), depth + 1, "still one undo step");
+    assert.deepEqual((await node(jsonOf(alone).node.id)).fills.map((p) => [p.type, p.opacity]), [["IMAGE", 1]]);
+
+    const card = jsonOf(await build({ type: "frame", width: 200, padding: 8, children: [{ type: "rect", name: "Cover", width: "fill", height: 80, fill: "#FFB8CB" }, { type: "text", text: "Kopi" }] }));
+    const cover = await place({ path: picture("two.png", 42), nodeId: card.nodes[1].id });
+    assert.deepEqual(shown(cover), [jsonOf(cover).imageHash], "the screenshot of the whole card has it too");
+    const inside = await place({ path: picture("three.png", 43), parentId: card.root.id });
+    assert.deepEqual(shown(inside), [jsonOf(cover).imageHash, jsonOf(inside).imageHash]);
+
+    // One that is fully transparent never shows: do not wait for it forever.
+    figma._test.setPictureDelay(Infinity);
+    const started = Date.now();
+    const clear = await place({ path: picture("clear.png", 44) });
+    assert.ok(imageOf(clear), "the screenshot comes anyway");
+    assert.ok(Date.now() - started < 4000, `took ${Date.now() - started} ms`);
+
+    // Nothing to wait for without a screenshot, or while Figma does not draw.
+    figma._test.stats.lastExport = undefined;
+    await server.call("place_image", { path: picture("four.png", 45) });
+    assert.equal(figma._test.stats.lastExport, undefined);
+    plugin.setHidden(true);
+    assert.match(jsonOf(await place({ path: picture("five.png", 46) })).screenshot.skipped, /window is hidden/);
+    assert.equal(figma._test.stats.lastExport, undefined);
+  } finally {
+    plugin.setHidden(false);
+    figma._test.setPictureDelay(60);
+  }
 });
 
 test("Windows paths are read through /mnt", async () => {

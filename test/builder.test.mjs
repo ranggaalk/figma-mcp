@@ -560,6 +560,40 @@ test("changing one side leaves the other side following its content", async () =
   assert.deepEqual([modes(item), item.width, item.height], [["FIXED", "HUG"], 200, 40]);
 });
 
+test("resize in the mock does what it does in Figma", async () => {
+  // Measured in Figma on 2026-12-28. An older mock fixed both sides, which looked like a bug in update_nodes.
+  const text = (words, more = {}) => ({ type: "text", text: words, size: 13, lineHeight: 17.3, ...more });
+  const long = "Teks isi parent yang panjang sekali, lebih dari satu baris";
+  const cases = [
+    ["hugging height, new width", { type: "frame", width: 121.7, padding: 3.35, children: [text(long, { width: "fill" })] }, (n) => [150, n.height], ["FIXED", "HUG"]],
+    ["hugging width, new height", { type: "frame", layout: "horizontal", padding: 7.1, children: [text("Lunas")] }, (n) => [n.width, 60], ["HUG", "FIXED"]],
+    ["nothing new", { type: "frame", padding: 3.35, children: [text("Lunas")] }, (n) => [n.width, n.height], ["HUG", "HUG"]],
+    ["filling width, new height", { type: "frame", width: "fill", padding: 5, children: [text("Isi")] }, (n) => [n.width, 60], ["FILL", "FIXED"]],
+    ["filling width, new width", { type: "frame", width: "fill", padding: 5, children: [text("Isi")] }, (n) => [200, n.height], ["FIXED", "HUG"]],
+    ["text, nothing new", text("Teks"), (n) => [n.width, n.height], ["HUG", "HUG", "WIDTH_AND_HEIGHT"]],
+    ["text, new width", text("Teks"), (n) => [200, n.height], ["FIXED", "HUG", "HEIGHT"]],
+    ["text, new height", text("Teks"), (n) => [n.width, 50], ["FIXED", "FIXED", "NONE"]],
+    ["filling text, new height", text(long, { width: "fill" }), (n) => [n.width, 50], ["FILL", "FIXED", "NONE"]],
+    ["filling text, new width", text(long, { width: "fill" }), (n) => [90, n.height], ["FIXED", "HUG", "HEIGHT"]],
+  ];
+  const list = await place({ type: "frame", name: "List", width: 400, children: cases.map(([, spec]) => spec) });
+  cases.forEach(([name, , size, expected], i) => {
+    const n = list.children[i];
+    make(() => n.resize(...size(n)));
+    assert.deepEqual([n.layoutSizingHorizontal, n.layoutSizingVertical, ...(n.type === "TEXT" ? [n.textAutoResize] : [])], expected, name);
+  });
+});
+
+test("a text gets the height it is given, also when one line is just as high", async () => {
+  // Without auto layout around it, the text went on following its lines until after the resize.
+  const words = { type: "text", text: "Halaman menu sudah jadi", size: 30, lineHeight: 34 };
+  const board = await place({ type: "frame", name: "Board", layout: "none", width: 400, height: 300, children: [{ ...words, width: 200, height: 34 }, words] });
+  const [built, later] = board.children;
+  assert.deepEqual([built.width, built.height, built.textAutoResize], [200, 34, "NONE"]);
+  await update(later, { width: 200, height: 34 });
+  assert.deepEqual([later.width, later.height, later.textAutoResize], [200, 34, "NONE"]);
+});
+
 test("an instance placed with only a width grows with its text", async () => {
   const main = await place({
     type: "component",

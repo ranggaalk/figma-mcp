@@ -1100,28 +1100,20 @@ function applySize(node: SceneNode, plan: Plan, inAutoLayout: boolean): void {
     if (fixedW !== undefined) setMode("width", fixedW);
     if (fixedH !== undefined) setMode("height", fixedH);
   }
-  // 2. Then the pixel size.
+  // 2. Then the pixel size. resize() fixes only a side that gets another size, so a text that is
+  //    just as high already would go on following its lines, and grow when the new width wraps it.
   if (fixedW !== undefined || fixedH !== undefined) {
+    if (node.type === "TEXT" && fixedH !== undefined) node.textAutoResize = "NONE";
     n.resize(fixedW !== undefined ? fixedW : node.width, fixedH !== undefined ? fixedH : node.height);
   }
   // 3. Text decides its own box from its auto-resize mode.
   if (node.type === "TEXT") {
     node.textAutoResize = effectiveH !== "hug" ? "NONE" : effectiveW === "hug" ? "WIDTH_AND_HEIGHT" : "HEIGHT";
   }
-  // 4. Finally the HUG and FILL modes. resize() fixes both axes, also the one nobody asked to
-  //    change: that one goes back, or the frame would cut off its content as soon as it grows.
+  // 4. Finally the HUG and FILL modes.
   if (canSetModes) {
-    const restore = (axis: "width" | "height", asked: Size | undefined, wanted: Size) => {
-      if (wanted !== "hug" && wanted !== "fill") return;
-      if (asked === undefined) {
-        // A hugging text got its box back in step 3.
-        if (node.type === "TEXT" && wanted === "hug") return;
-        if (currentSize(node, axis === "width" ? "h" : "v") === wanted) return;
-      }
-      setMode(axis, wanted);
-    };
-    restore("width", width, effectiveW);
-    restore("height", height, effectiveH);
+    if (width === "hug" || width === "fill") setMode("width", width);
+    if (height === "hug" || height === "fill") setMode("height", height);
   }
 }
 

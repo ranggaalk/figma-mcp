@@ -5,6 +5,7 @@ import { errorMessage, isApiObject, requireNode, round, withTimeout } from "./ut
 
 const EXPORT_LIMIT_MS = 45000;
 const EXPORT_LIMIT_HIDDEN_MS = 8000;
+const THUMBNAIL_LIMIT_MS = 1500;
 
 /**
  * Figma stops rendering while its window is minimized or fully covered, and
@@ -56,6 +57,17 @@ export async function screenshotOf(node: SceneNode | undefined): Promise<Screens
     return await exportNode({ nodeId: node.id, scale: 1, maxSize: 1600 });
   } catch (err) {
     return { skipped: errorMessage(err) };
+  }
+}
+
+/** A small picture of a layer, only to compare with another one. Undefined when Figma does not draw it. */
+export async function thumbnail(node: SceneNode): Promise<Uint8Array | undefined> {
+  if (windowHidden || node.removed) return undefined;
+  const constraint = { type: node.width >= node.height ? ("WIDTH" as const) : ("HEIGHT" as const), value: 64 };
+  try {
+    return await withTimeout(node.exportAsync({ format: "PNG", constraint }), THUMBNAIL_LIMIT_MS, () => new Error("too slow"));
+  } catch (err) {
+    return undefined;
   }
 }
 

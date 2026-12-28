@@ -186,7 +186,10 @@ const handlers: Handlers = {
   place_image: async (params, message) => {
     const parentId = params.parentId ?? (params.nodeId === undefined ? callerView(message.overlaps).page() : undefined);
     const placed = await runMutation(message, (begin) => placeImage({ ...params, parentId }, begin), BUILD_TIMEOUT_MS);
-    if (params.screenshot) placed.json.screenshot = await screenshotOf(topLevelOf(placed.node));
+    if (placed.drawn) {
+      await placed.drawn();
+      placed.json.screenshot = await screenshotOf(topLevelOf(placed.node));
+    }
     return placed.json;
   },
 

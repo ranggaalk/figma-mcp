@@ -87,6 +87,36 @@ test("finds text that does not fit its fixed box, and missing fonts", async () =
   assert.equal(report.issues[0].severity, "error", "errors come first");
 });
 
+test("letters that reach out of their box are not text that does not fit", async () => {
+  // Found in Figma: "Halaman menu sudah jadi" at 30 px was reported, for the tail of its "j".
+  const line = (text, size, more = {}) => ({ type: "text", text, size, ...more });
+  const spec = {
+    type: "frame",
+    name: "Screen",
+    width: 400,
+    padding: 24,
+    fill: "#FFFFFF",
+    children: [
+      { type: "frame", name: "Tight", children: [line("jadi", 30), line("jumlah", 64)] },
+      { type: "frame", name: "Set solid", children: [line("Halaman", 60, { lineHeight: 60 }), line("menu", 60, { lineHeight: 30 })] },
+      line("Harga", 40, { width: 300, height: 40, lineHeight: 40, name: "Fixed box, one line" }),
+    ],
+  };
+  const built = jsonOf(await server.call("build_design", { spec }));
+  assert.equal(built.check, undefined, JSON.stringify(built.check));
+  const j = figma.currentPage.findOne((n) => n.characters === "jumlah");
+  assert.ok(j.absoluteBoundingBox.x - j.absoluteRenderBounds.x > 1, "the letter does reach out");
+
+  // A second line that has no room is still an error, also in a text with several sizes.
+  const boxed = (more) => server.call("build_design", { spec: { type: "frame", height: 200, children: [{ type: "text", size: 16, lineHeight: 24, width: 150, height: 24, ...more }] } });
+  for (const more of [{ text: "Dua harga berubah lagi" }, { spans: [{ text: "Dua ", size: 20 }, { text: "harga berubah lagi" }] }]) {
+    const { nodes, check } = jsonOf(await boxed(more));
+    const text = await figma.getNodeByIdAsync(nodes[1].id);
+    assert.equal(text.absoluteRenderBounds.height, 48, "two lines");
+    assert.equal(check?.problems[0].rule, "text-overflow", JSON.stringify(more));
+  }
+});
+
 test("finds clipped content and children sticking out of auto layout", async () => {
   const ids = screen((s) => {
     const clip = figma.createFrame();

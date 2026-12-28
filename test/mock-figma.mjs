@@ -71,6 +71,8 @@ export function createMockFigma(options = {}) {
   ];
   const availableFonts = new Set((options.fonts ?? DEFAULT_FONTS).map(([family, style]) => `${family}|${style}`));
   const loadedFonts = new Set();
+  /** How long a picture is missing from exports after it was put on a layer. */
+  let pictureDelayMs = options.pictureDelayMs ?? 60;
   const stats = { undos: 0, commits: 0, versions: [], fontLoads: 0 };
   const listeners = {};
 
@@ -323,6 +325,12 @@ export function createMockFigma(options = {}) {
       if (this.type === "TEXT") {
         const natural = textNaturalSize(this, this._p.textAutoResize === "WIDTH_AND_HEIGHT" ? undefined : box.width);
         box = { ...box, height: Math.max(box.height, natural.height) };
+        // Measured in Figma: a "j" at the start reaches out to the left, and glyphs are about
+        // 1.2 em high, also where the lines are closer together than that.
+        const size = this._p.fontSize;
+        const left = /(^|\n)j/.test(this._p.characters) ? size * 0.05 : 0;
+        const tight = Math.max(0, size * 1.2 - textNaturalSize({ _p: { ...this._p, characters: "x" } }).height) / 2;
+        box = { x: box.x - left, y: box.y - tight, width: box.width + left, height: box.height + 2 * tight };
       }
       let [x1, y1, x2, y2] = [box.x, box.y, box.x + box.width, box.y + box.height];
       for (const effect of this._p.effects ?? []) {
@@ -394,18 +402,25 @@ export function createMockFigma(options = {}) {
     },
     resize(width, height) {
       if (!(width >= 0.01) || !(height >= 0.01)) throw new Error("in resize: width and height must be >= 0.01");
-      set(this, "w", width);
-      set(this, "h", height);
-      if (this.type === "TEXT") {
-        // Conservative: a resized text box is fixed in both directions until
-        // textAutoResize is set again.
-        requireTextFonts(this, "resize");
+      if (this.type === "TEXT") requireTextFonts(this, "resize");
+      // Measured in Figma: only a side that gets another size stops hugging or filling.
+      const other = (a, b) => Math.abs(a - b) > 0.001;
+      const [wide, high] = [other(width, this.width), other(height, this.height)];
+      if (this.type === "TEXT" && high) {
+        // A text with a height of its own no longer follows its content sideways either.
+        if (!wide) set(this, "w", this.width);
+        if (this._p.sizingH === "HUG") set(this, "sizingH", "FIXED");
         set(this, "textAutoResize", "NONE");
-        if (this._p.sizingH === "HUG") set(this, "sizingH", "FIXED");
-        if (this._p.sizingV === "HUG") set(this, "sizingV", "FIXED");
-      } else {
-        if (this._p.sizingH === "HUG") set(this, "sizingH", "FIXED");
-        if (this._p.sizingV === "HUG") set(this, "sizingV", "FIXED");
+      } else if (this.type === "TEXT" && wide && this._p.textAutoResize === "WIDTH_AND_HEIGHT") {
+        set(this, "textAutoResize", "HEIGHT");
+      }
+      if (wide) {
+        set(this, "w", width);
+        set(this, "sizingH", "FIXED");
+      }
+      if (high) {
+        set(this, "h", height);
+        set(this, "sizingV", "FIXED");
       }
     },
     rescale(scale) {
@@ -427,7 +442,7 @@ export function createMockFigma(options = {}) {
       if (settings?.format === "SVG") return new Uint8Array(Buffer.from(svgOf(this)));
       if (settings?.format === "PDF") return new Uint8Array(Buffer.from("%PDF-1.4 mock"));
       if (settings?.format === "JPG") return new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
-      return new Uint8Array(PNG_1X1);
+      return pictureOf(this);
     },
     async setEffectStyleIdAsync(id) {
       const style = styles.get(id);
@@ -573,6 +588,7 @@ export function createMockFigma(options = {}) {
     set fills(value) {
       if (!Array.isArray(value)) throw new Error("in set_fills: Expected an array of paints");
       set(this, "fills", settle(this, "fills", value));
+      this._filledAt = Date.now();
       set(this, "fillStyleId", "");
       if (this.type === "TEXT") this._rangeFills = [];
     },
@@ -992,7 +1008,9 @@ export function createMockFigma(options = {}) {
       });
     },
     get fontSize() {
-      return this._p.fontSize;
+      if (!this._rangeSizes?.length) return this._p.fontSize;
+      const sizes = new Set(this.getStyledTextSegments(["fontSize"]).map((part) => part.fontSize));
+      return sizes.size > 1 ? mixed : [...sizes][0] ?? this._p.fontSize;
     },
     set fontSize(value) {
       requireTextFonts(this, "set_fontSize");
@@ -1510,6 +1528,27 @@ export function createMockFigma(options = {}) {
       lines += wrapWidth ? Math.max(1, Math.ceil(width / wrapWidth)) : 1;
     }
     return { width: Math.max(1, Math.round(widest)), height: lines * lineHeight };
+  }
+
+  /**
+   * A PNG, with what can be seen in it noted behind its end. Measured in Figma: a picture is missing
+   * from exports for the first 50 to 150 ms, unless another layer already shows it, and a layer
+   * without any visible paint is exported in another size than one with an invisible picture.
+   */
+  function pictureOf(root) {
+    const hashes = (node) => (Array.isArray(node._p.fills) ? node._p.fills : []).filter((p) => p.type === "IMAGE" && p.visible !== false && p.opacity !== 0).map((p) => p.imageHash);
+    const old = (node) => Date.now() - (node._filledAt ?? 0) >= pictureDelayMs;
+    const elsewhere = (hash) => [...nodes.values()].some((n) => !n.removed && n._p?.fills && old(n) && hashes(n).includes(hash));
+    const seen = [];
+    const visit = (node) => {
+      if (node._p.visible === false) return;
+      for (const hash of hashes(node)) if (old(node) || elsewhere(hash)) seen.push(hash);
+      for (const child of node._children ?? []) visit(child);
+    };
+    visit(root);
+    const painted = (key) => (root._p[key] ?? []).some?.((p) => p.visible !== false && p.opacity !== 0);
+    const empty = !root._children && !painted("fills") && !painted("strokes");
+    return new Uint8Array(Buffer.concat([PNG_1X1, Buffer.from(empty ? "nothing" : seen.map((hash) => "picture " + hash).join())]));
   }
 
   function computeSize(node, axis, guard = new Set()) {
@@ -2101,6 +2140,10 @@ export function createMockFigma(options = {}) {
     },
     pendingChanges: () => pending.length,
     undoDepth: () => undoStack.length,
+    /** How long new pictures are missing from exports; Infinity for one that cannot be seen at all. */
+    setPictureDelay(ms) {
+      pictureDelayMs = ms;
+    },
     /** Give a text node a font that is not installed, without loading it. */
     forceFont(node, font) {
       node._p.fontName = clone(font);

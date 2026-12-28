@@ -69,9 +69,31 @@ async function loadTokens(): Promise<Tokens> {
   return { colors, hasColorTokens: paintStyles.length + variables.length > 0, hasTextStyles: textStyles.length > 0, variables: byId };
 }
 
-/** The box of a layer; for text the area its glyphs take up. */
-function boxOf(layer: Layer, render = false): Box | null {
-  return (render && (layer.node as any).absoluteRenderBounds) || layer.absoluteBoundingBox || null;
+/**
+ * How far letters may reach out of the box of their text, in font sizes. Measured in Figma with 14
+ * typefaces: a "j" or an italic up to 0.14 sideways, script faces up to 0.4; up and down up to 0.25
+ * where the line height is 100%. Sideways that is all there is, since Figma also breaks long words:
+ * only a box narrower than one letter is too narrow. Up and down, more than this is a line without
+ * room, but only in a box with a height of its own; otherwise the box has room for every line.
+ */
+const LETTER_REACH = { sideways: 0.5, upright: 0.25 };
+
+/** Whether a text does not fit its own box, and where. Letters that merely reach out of it do fit. */
+export function textOverflow(node: TextNode): "sideways" | "upright" | undefined {
+  const drawn = (node as any).absoluteRenderBounds as Box | null;
+  const box = node.absoluteBoundingBox;
+  if (!drawn || !box) return undefined;
+  const sideways = Math.max(box.x - drawn.x, drawn.x + drawn.width - box.x - box.width);
+  const upright = node.textAutoResize === "NONE" ? Math.max(box.y - drawn.y, drawn.y + drawn.height - box.y - box.height) : 0;
+  if (sideways <= TOLERANCE && upright <= TOLERANCE) return undefined;
+  const size = node.fontSize === figma.mixed ? Math.max(...node.getStyledTextSegments(["fontSize"]).map((part) => part.fontSize)) : node.fontSize;
+  if (sideways > Math.max(TOLERANCE, size * LETTER_REACH.sideways)) return "sideways";
+  return upright > Math.max(TOLERANCE, size * LETTER_REACH.upright) ? "upright" : undefined;
+}
+
+/** The box of a layer; for a text that does not fit its box, the area its letters take up. */
+function boxOf(layer: Layer, drawn = false): Box | null {
+  return (drawn && textOverflow(layer.node as TextNode) && (layer.node as any).absoluteRenderBounds) || layer.absoluteBoundingBox || null;
 }
 
 function sticksOut(child: Box, parent: Box): boolean {
@@ -273,7 +295,7 @@ class Checker {
           if (outside[child.id]) continue;
           if (!clips && child.layoutPositioning === "ABSOLUTE") continue;
           // Render bounds include shadows and other effects, which may extend past
-          // a parent by design; only for text do they show real overflow (glyphs).
+          // a parent by design; only for text can they show real overflow.
           const childBox = boxOf(child, child.type === "TEXT");
           if (!childBox || !sticksOut(childBox, box)) continue;
           if (clips) {
@@ -300,9 +322,8 @@ class Checker {
     // Render bounds show glyphs past the box, except where a clipping frame
     // already hides them; overflow exactly at a clipping edge goes unnoticed.
     if (text.textAutoResize === "NONE" && safe(() => (node as any).textTruncation) !== "ENDING") {
-      const render = (node as any).absoluteRenderBounds as Box | null;
       const box = boxOf(text);
-      if (render && box && (render.height > box.height + TOLERANCE || render.width > box.width + TOLERANCE)) {
+      if (box && textOverflow(node)) {
         this.add("error", "text-overflow", text, `Text does not fit its fixed ${round(box.width)}×${round(box.height)} box.`, 'Set height to "hug" (auto height) or make the box larger.');
       }
     }
