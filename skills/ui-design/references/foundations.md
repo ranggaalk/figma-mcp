@@ -50,4 +50,4 @@ Starting points for when the product has no values of its own. Its own always wi
 
 ## Text in Indonesian interfaces
 
-Rp1.250.000 · 12,5% · 14.30 WIB · 28 Des 2026 · Sel 15 Des. Sentence case. One form of address, "Anda" or "kamu", everywhere. Buttons are verbs that name the result: "Kirim undangan", not "OK". Indonesian runs 20–30% longer than English; leave room.
+Rp1.250.000 · 12,5% · 14.30 WIB · 28 Des 2026 · Sel 15 Des. Sentence case. Keep one form of address, "Anda" or "kamu". Name the action on the button, for example "Kirim undangan". Test actual Indonesian labels before fixing widths.

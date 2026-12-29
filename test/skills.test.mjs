@@ -8,9 +8,24 @@ import { connectPlugin, jsonOf, ROOT, startServer, testPort, textOf } from "./he
 import { createMockFigma } from "./mock-figma.mjs";
 
 const PORT = testPort(3907);
-const SKILLS = ["accessibility", "design-direction", "design-system", "polish-screen", "ui-design", "ux-writing"];
-/** Read one by one through get_skill, when ui-design sends an agent there. */
-const UI_FILES = ["critique", "direction", "figma", "foundations", "patterns", "rework", "web"].map((name) => `references/${name}.md`);
+const SKILLS = [
+  "accessibility", "copywriting", "data-visualization", "design-direction", "design-handoff", "design-system", "polish-screen", "ui-design", "usability-review",
+  "ux-writing",
+];
+/** Read one by one through get_skill, when the skill sends an agent there. */
+const FILES = Object.fromEntries(
+  Object.entries({
+    accessibility: ["audit", "interactions"],
+    copywriting: ["claims", "indonesian", "pages", "voice"],
+    "data-visualization": ["data-checks"],
+    "design-direction": ["responsive", "shared-files"],
+    "design-handoff": ["prototype"],
+    "design-system": ["components", "documentation", "governance", "migration", "tokens"],
+    "ui-design": ["critique", "direction", "figma", "foundations", "patterns", "rework", "web"],
+    "ux-writing": ["localization"],
+  }).map(([skill, names]) => [skill, names.map((name) => `references/${name}.md`)]),
+);
+const UI_FILES = FILES["ui-design"];
 /** One client cuts a skill off at 8,000 bytes. */
 const MAX_SKILL_BYTES = 8000;
 /** The craft rules of check_design, which polish-screen spreads over its passes. */
@@ -42,21 +57,24 @@ test("get_skill lists the skills and reads one", async () => {
 
 test("get_skill also reads the files a skill refers to", async () => {
   const { skills } = jsonOf(await server.call("get_skill"));
-  assert.deepEqual(skills.filter((s) => s.files).map((s) => [s.name, s.files]), [["ui-design", UI_FILES]], "only skills that have files list them");
+  assert.deepEqual(Object.fromEntries(skills.filter((s) => s.files).map((s) => [s.name, s.files])), FILES, "only skills that have files list them");
 
-  const text = textOf(await server.call("get_skill", { name: "ui-design" }));
-  assert.match(text, /^# UI design/);
-  assert.ok(Buffer.byteLength(text) < MAX_SKILL_BYTES, "with the list of files it still fits every client");
-  // The call at the end works as written, and every file is listed.
-  const example = JSON.parse(/get_skill (\{.*?\})/.exec(text)[1]);
-  assert.match(textOf(await server.call("get_skill", example)), /^# /);
-  const onDisk = readdirSync(join(ROOT, "skills", "ui-design", "references")).map((name) => `references/${name}`).sort();
-  assert.deepEqual(onDisk, UI_FILES);
-  for (const file of UI_FILES) {
-    assert.ok(text.slice(0, text.lastIndexOf("---")).includes(file), `SKILL.md says when to read ${file}`);
-    assert.ok(text.slice(text.lastIndexOf("---")).includes(file), `${file} is in the list`);
-    const read = textOf(await server.call("get_skill", { name: "ui-design", file }));
-    assert.equal(read, readFileSync(join(ROOT, "skills", "ui-design", file), "utf8"));
+  for (const [name, files] of Object.entries(FILES)) {
+    const text = textOf(await server.call("get_skill", { name }));
+    assert.match(text, /^# /);
+    assert.ok(Buffer.byteLength(text) < MAX_SKILL_BYTES, `${name}: with the list of files it still fits every client`);
+    // The call at the end works as written, and every file is listed.
+    const end = text.lastIndexOf("\n---\n");
+    const example = JSON.parse(/get_skill (\{.*?\})/.exec(text.slice(end))[1]);
+    assert.match(textOf(await server.call("get_skill", example)), /^# /);
+    const onDisk = readdirSync(join(ROOT, "skills", name, "references")).map((file) => `references/${file}`).sort();
+    assert.deepEqual(onDisk, files);
+    for (const file of files) {
+      assert.ok(text.slice(0, end).includes(file), `${name}/SKILL.md says when to read ${file}`);
+      assert.ok(text.slice(end).includes(file), `${name}: ${file} is in the list`);
+      const read = textOf(await server.call("get_skill", { name, file }));
+      assert.equal(read, readFileSync(join(ROOT, "skills", name, file), "utf8"));
+    }
   }
   for (const file of ["rework", "Rework.md", " references/rework.md "]) {
     assert.match(textOf(await server.call("get_skill", { name: "ui-design", file })), /^# Making an existing screen better/, file);
@@ -70,7 +88,8 @@ test("get_skill also reads the files a skill refers to", async () => {
   await refused({ name: "ui-design", file: "colours" }, /has no file "colours".*references\/figma\.md/);
   await refused({ name: "ui-design", file: "../SKILL.md" }, /has no file/);
   await refused({ name: "ui-design", file: "../../package.json" }, /has no file/);
-  await refused({ name: "ux-writing", file: "figma" }, /one text: call get_skill with the name alone/);
+  await refused({ name: "usability-review", file: "figma" }, /one text: call get_skill with the name alone/);
+  await refused({ name: "ux-writing", file: "tokens" }, /has no file "tokens".*references\/localization\.md/);
   await refused({ file: "references/figma.md" }, /name of the skill/);
 });
 
@@ -84,7 +103,7 @@ test("the tool description tells agents what each skill is for", async () => {
 test("skills are also MCP resources", async () => {
   const { resources } = await server.client.listResources();
   const skills = resources.filter((r) => r.uri.startsWith("skill://"));
-  assert.deepEqual(skills.map((r) => r.uri).sort(), [...SKILLS, ...UI_FILES.map((file) => `ui-design/${file}`)].map((n) => `skill://figma-bridge/${n}`).sort());
+  assert.deepEqual(skills.map((r) => r.uri).sort(), [...SKILLS, ...Object.entries(FILES).flatMap(([skill, files]) => files.map((file) => `${skill}/${file}`))].map((n) => `skill://figma-bridge/${n}`).sort());
   assert.ok(skills.every((r) => r.mimeType === "text/markdown"));
   const read = await server.client.readResource({ uri: "skill://figma-bridge/accessibility" });
   assert.match(read.contents[0].text, /^# Accessibility in designs/);
@@ -106,6 +125,8 @@ test("prompts bring the brief and the matching skill", async () => {
   const audit = await server.client.getPrompt({ name: "audit_design", arguments: { nodeId: "12:34" } });
   assert.match(audit.messages[0].content.text, /Review the node 12:34 .* read-only: do not change anything/);
   assert.match(audit.messages[0].content.text, /# Accessibility in designs/);
+  const auditInstructions = audit.messages[0].content.text.split("\n---\n")[0];
+  assert.doesNotMatch(auditInstructions, /preview_design/, "the read-only prompt must not require temporary writes");
 
   const copy = await server.client.getPrompt({ name: "review_copy", arguments: {} });
   assert.match(copy.messages[0].content.text, /the frame selected in Figma/);
@@ -260,15 +281,27 @@ test("skills only mention tools that exist, and follow the SKILL.md format", asy
   const { tools } = await server.client.listTools();
   const toolNames = new Set(tools.map((t) => t.name));
   const dir = join(ROOT, "skills");
+  for (const file of readdirSync(dir, { recursive: true })) {
+    if (!/\.(md|mjs)$/.test(file)) continue;
+    const bytes = readFileSync(join(dir, file)).byteLength;
+    assert.ok(bytes < MAX_SKILL_BYTES, `${file}: ${bytes} bytes`);
+  }
   const check = (name, text) => {
-    const bytes = Buffer.byteLength(text);
-    assert.ok(bytes < MAX_SKILL_BYTES, `${name}: ${bytes} bytes; keep it under ${MAX_SKILL_BYTES}`);
     // Inline code that looks like a tool name must be one.
     for (const [, word] of text.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)) {
       assert.ok(toolNames.has(word), `${name} mentions \`${word}\`, which is not a tool`);
     }
   };
-  for (const file of UI_FILES) check(file, readFileSync(join(dir, "ui-design", file), "utf8"));
+  for (const [skill, files] of Object.entries(FILES)) {
+    for (const file of files) {
+      const text = readFileSync(join(dir, skill, file), "utf8");
+      check(`${skill}/${file}`, text);
+      // Files point to each other by path; the path must lead somewhere, here or in the skill named before it.
+      for (const [, other, path] of text.matchAll(/(?:`([a-z-]+)`, (?:its )?)?`(references\/[a-z-]+\.md)`/g)) {
+        assert.ok(FILES[SKILLS.includes(other) ? other : skill]?.includes(path), `${skill}/${file} points to ${path}`);
+      }
+    }
+  }
   for (const name of readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)) {
     const text = readFileSync(join(dir, name, "SKILL.md"), "utf8");
     check(name, text);
@@ -278,5 +311,75 @@ test("skills only mention tools that exist, and follow the SKILL.md format", asy
     assert.ok(description.length <= 1024, `${name}: description fits the 1024-character limit`);
     // The same files are used as skills by Claude Code and Codex, which read the header as YAML.
     assert.doesNotMatch(description, /: | #|^["'\[{&*!|>%@`]/, `${name}: the description is a plain YAML value`);
+  }
+});
+
+test("the chart in data-visualization is built as written, and to scale", async () => {
+  const figma = createMockFigma();
+  const plugin = await connectPlugin({ port: PORT, figma });
+  const run = async (name, args) => {
+    const result = await server.call(name, args);
+    assert.equal(result.isError, undefined, textOf(result));
+    return jsonOf(result);
+  };
+  try {
+    const skill = readFileSync(join(ROOT, "skills", "data-visualization", "SKILL.md"), "utf8");
+    const spec = JSON.parse(/```json\n([\s\S]*?)```/.exec(skill)[1]);
+    const built = await run("build_design", { spec });
+    const chart = await run("get_node", { nodeId: built.nodes[0].id, depth: 3 });
+    const bars = chart.children.flatMap((row) => row.children ?? []).filter((node) => /^Value \d+$/.test(node.name));
+    assert.equal(bars.length, 2);
+    const scale = bars.map((bar) => bar.width / Number(bar.name.slice(6)));
+    assert.ok(Math.abs(scale[0] - scale[1]) < 0.05, `one scale for all bars: ${scale}`);
+    // The sentence above the example works out one more length.
+    const [, space, largest, value, length] = /With (\d+) px for the largest value \((\d+)\), (\d+) becomes (\d+)/.exec(skill).map(Number);
+    assert.equal(Math.round((value / largest) * space), length);
+    assert.equal(bars[0].width, space);
+  } finally {
+    await plugin.close();
+  }
+});
+
+test("the call in design-handoff runs as written", async () => {
+  const figma = createMockFigma();
+  const plugin = await connectPlugin({ port: PORT, figma });
+  const run = async (name, args) => {
+    const result = await server.call(name, args);
+    assert.equal(result.isError, undefined, textOf(result));
+    return jsonOf(result);
+  };
+  try {
+    const built = await run("build_design", { spec: { type: "frame", name: "Order", width: 390, children: [{ type: "text", text: "Kopi susu gula aren" }, { type: "frame", name: "Pay", children: [{ type: "text", text: "Bayar" }] }] } });
+    const [screen, name, button] = ["Order", "Kopi susu gula aren", "Pay"].map((wanted) => built.nodes.find((node) => node.name === wanted).id);
+    const skill = readFileSync(join(ROOT, "skills", "design-handoff", "SKILL.md"), "utf8");
+    const ids = { "12:40": screen, "12:47": name, "12:52": button };
+    const call = JSON.parse(/```json\n([\s\S]*?)```/.exec(skill)[1].replace(/"(12:\d+)"/g, (_, id) => JSON.stringify(ids[id])));
+    const done = await run("prepare_handoff", call);
+    assert.equal(done.status.status, "ready");
+    const code = await run("get_code_context", { nodeId: screen });
+    for (const note of call.notes) assert.ok(JSON.stringify(code).includes(JSON.stringify(note.text).slice(1, 40)), note.category);
+  } finally {
+    await plugin.close();
+  }
+});
+
+test("an existing component gets its description the way design-system says", async () => {
+  const figma = createMockFigma();
+  const plugin = await connectPlugin({ port: PORT, figma });
+  const run = async (name, args) => {
+    const result = await server.call(name, args);
+    assert.equal(result.isError, undefined, textOf(result));
+    return jsonOf(result);
+  };
+  try {
+    const built = await run("build_design", { spec: { type: "component", name: "Chip", children: [{ type: "text", text: "New" }] } });
+    const description = "Deprecated: use Tag. Removed in 3.0";
+    await run("create_component_set", { componentId: built.nodes[0].id, description });
+    assert.equal((await run("get_components", { query: "Chip" })).local[0].description, description);
+    // Durations as text: a plain number would come out in pixels.
+    await run("define_tokens", { collections: [{ name: "Motion", variables: { "motion/duration/fast": { value: "200ms", type: "string" } } }] });
+    assert.match(textOf(await server.call("export_tokens", { format: "css" })), /--motion-duration-fast: 200ms;/);
+  } finally {
+    await plugin.close();
   }
 });

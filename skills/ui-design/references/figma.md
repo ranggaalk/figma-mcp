@@ -6,15 +6,15 @@ This skill decides *what* to design. The server's own skills say how its tools w
 
 ## Order
 
-1. `get_status`, then `get_document_info`, `get_styles`, `get_components`; `get_node` on a neighbouring screen. For an existing design `save_checkpoint`.
-2. **Tokens first**: `define_tokens` with roles (`bg/page`, `text/muted`, `accent/base`), a spacing and a radius scale, and text styles. `make_palette` with the brand colour returns a checked light and dark collection to pass on. For one product its flat collection of roles is enough; the primitives and aliases of `design-system` pay off with several themes or brands. A file's own structure and names win. Name number tokens after their use (`space/16`, `radius/8`) so that the checks can match them.
+1. Confirm file and page with `get_status` and `get_document_info`. Read `get_styles`, `get_components` and a neighbouring screen with `get_node`. In shared sessions see `design-direction`, `references/shared-files.md`. For a review, stay with reads and `export_node`. Skip the edit workflow below, including temporary previews.
+2. **Reuse tokens.** If library work is in scope, `make_palette` with a brand colour returns `tokens` for `define_tokens`. Review its notes and existing names before applying. The generated roles include `bg/page`, `text/muted` and `main/solid`. Keep a one-off frame within its brief. Adding shared variables, styles and components affects the file.
 3. **Fonts**: `list_fonts` for each candidate before you commit to one.
-4. **Skeleton**: one `build_design` call with the large areas and real headings only. Look at it (`screenshot: true`), and at the narrowest width with `preview_design`. Change the structure now; later it costs ten times as much.
+4. Save a checkpoint with `save_checkpoint` before editing existing work. For a new screen use `build_design` with the large areas and real headings first. Look at it (`screenshot: true`) and check the narrowest width.
 5. **Fill in** section by section with `parentId`. Bind colours, gaps, radii and text styles to tokens.
-6. **Components** for what appears three times or has states. Rows with data: one row, then `fill_from_data`.
-7. **Check**: `check_design` on the whole frame, `fix_design` for the certain ones, `preview_design` with the widths, modes and `longerText: 40`.
+6. Reuse components for repeated patterns and interactive states. Rows with data: one row, then `fill_from_data`. For tables of figures read `data-visualization`, `references/data-checks.md` first.
+7. Run `check_design` on the frame. Scope `fix_design` by id and rules. If temporary copies are allowed, try `preview_design` with the widths, modes and `longerText: 40`.
 8. **Look** with `export_node`, first the whole frame, then the busiest part at a larger scale.
-9. `show_in_figma`; remove your drafts, name what is left.
+9. Give the result's id. `show_in_figma` changes selection, zoom and possibly page. Leave the view alone when sharing the canvas.
 
 ## Fluid frames
 
@@ -25,5 +25,5 @@ This skill decides *what* to design. The server's own skills say how its tools w
 
 ## Two traps
 
-- A clean `check_design` report means no measurable fault. It does not mean that anything leads, or that the screen has a character. Step 8 is not optional.
-- An existing screen: work on a copy to its right, and compare the texts of both when you are done.
+- A clean `check_design` report covers the rules and layers inspected. Check hierarchy, overlapping labels and artwork in the rendered frame. Report missing visual evidence when the window is hidden.
+- For an existing screen respect the requested editing scope. Compare texts and actions before and after, even when working in place.

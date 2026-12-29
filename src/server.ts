@@ -77,7 +77,7 @@ const server = new McpServer(
       "Before changing a design you did not just create, call save_checkpoint, so the user can restore it from the version history.",
       "Avoid simultaneous edits; with otherAgents in get_status, use node ids. Failed calls can leave changes. A single undo attempt can also affect concurrent edits. After interruption, match the Command ID in the error or get_status.bridge.recentInterruptions with recentCancellations. Check writeLock and inspect the document before retrying. An edit can commit before its screenshot finishes.",
       "Large inputs can stay on disk: build_design takes specPath (a .json file) instead of spec, and execute_code takes codePath (a .js/.ts file) instead of code, plus dataPath (a .json file, in scope as `data`).",
-      "Other skills: design-system before creating tokens or components, accessibility for interactive screens and reviews, ux-writing for interface text.",
+      "get_skill also has design-system, accessibility, ux-writing, copywriting, data-visualization, usability-review and design-handoff: read the one that fits.",
       'The link to Figma is a local plugin, not the REST API. If a tool reports that it is not connected, ask the user to run Plugins → Development → "Figma MCP Bridge" in Figma desktop.',
     ].join("\n"),
   },
@@ -639,7 +639,7 @@ if (skills.length > 0) {
           "",
           "Follow the ui-design skill below for what to design: the facts, one idea from the subject, the style, the states. Read the files it names with get_skill.",
           "Then read design-direction with get_skill for how to build it: read the file's design system, write a short plan, build with build_design using the file's variables, styles and components, review the screenshot and the check results and fix what is off.",
-          "Apply the accessibility and ux-writing skills to what you build (read them with get_skill).",
+          "Apply the accessibility and ux-writing skills to what you build, copywriting where the text has to persuade, and data-visualization for charts (read them with get_skill).",
           "Finish by reporting what you built (frame name and id), the main decisions, your assumptions, and anything you could not verify.",
           "",
           "---",
@@ -653,7 +653,7 @@ if (skills.length > 0) {
     "audit_design",
     {
       title: "Audit a design",
-      description: "Review a frame for accessibility, copy and design-system consistency, without changing it.",
+      description: "Review a frame for usability, accessibility, copy and design-system consistency, without changing it.",
       argsSchema: {
         nodeId: z.string().optional().describe("Frame to review. Default: the current selection."),
         focus: z.string().optional().describe('Narrow the review, for example "accessibility" or "copy".'),
@@ -664,8 +664,8 @@ if (skills.length > 0) {
         "Audit a design",
         [
           `Review ${target(nodeId)} in the open Figma file. This is read-only: do not change anything.`,
-          focus ? `Focus on: ${focus}.` : "Cover accessibility, interface copy (get_skill ux-writing) and consistency with the file's design system (unlinked tokens, hard-coded values, components that should have been used).",
-          "Use check_design and preview_design first, then find_nodes, get_node and get_components for what it does not cover, and export_node to look at it if the Figma window is visible.",
+          focus ? `Focus on: ${focus}.` : "Cover usability (get_skill usability-review), accessibility, interface copy (get_skill ux-writing) and consistency with the file's design system (unlinked tokens, hard-coded values, components that should have been used).",
+          "Start with check_design. Inspect existing states with find_nodes, get_node and get_components. Use export_node if the Figma window is visible. Skip temporary copies and report any untested widths or modes.",
           "Report findings in a table ordered by severity, with node ids, layer paths and concrete fixes. Then ask which ones to fix.",
           "",
           "---",

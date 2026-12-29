@@ -186,23 +186,27 @@ Server membawa pengetahuan desain dalam bentuk skill (`skills/<nama>/SKILL.md`),
 | Skill | Isi |
 | --- | --- |
 | `ui-design` | Apa yang didesain, di Figma maupun kode: membedakan desain baru, perombakan, dan perapian; mencari satu ide dari subjeknya; memilih huruf dan warna; menyusun; menguji keadaan ekstrem; menilai gambarnya. Tujuh file lain berisi rinciannya: arah, angka dasar, jenis layar, perombakan, penilaian, Figma, web |
-| `design-direction` | Cara membangun layar dengan tool ini: pahami tugasnya, baca design system file, rencanakan, bangun dengan `build_design`, lalu tinjau. Termasuk daftar kebiasaan yang membuat desain terlihat generik |
+| `design-direction` | Merencanakan, membangun, dan meninjau layar dengan design system di file. Termasuk uji tata letak responsif, bekerja bersama agent lain, dan memeriksa edit yang terputus |
 | `polish-screen` | Merapikan layar yang sudah jadi supaya tidak terlihat generik: bekerja pada salinan di sebelah aslinya, mengukur, mengerjakan lima tahap (jarak, sudut, perataan dan ikon, tipografi, isi), lalu membandingkan sekali dengan aslinya. Informasi tidak boleh hilang |
-| `design-system` | Menyusun variable (primitives → semantic dengan mode Light/Dark, spacing, radius), text/effect style, dan komponen dengan variant dan properti, lalu mengaudit dan merapikannya |
-| `accessibility` | WCAG 2.2 AA saat mendesain: kontras, ukuran teks dan target, state fokus/error, warna bukan satu-satunya penanda, catatan handoff, dan cara audit tanpa mengedit |
-| `ux-writing` | Teks antarmuka: tombol, label, error, empty state, konfirmasi, format angka/tanggal Indonesia dan Inggris, dan pola yang terdengar seperti tulisan mesin |
+| `design-system` | Membangun dan mengaudit variable, style, serta komponen. Lima referensi membahas arsitektur dan format token, state dan mutu komponen, dokumentasi, tata kelola, serta migrasi dengan cakupan terbatas |
+| `accessibility` | Menerapkan WCAG 2.2 saat mendesain. Mengaudit tanpa mengedit, memeriksa kontras dan target, serta merinci fokus, input, pemulihan dari kesalahan, dan pengujian di produk |
+| `ux-writing` | Teks antarmuka: tombol, label, error, empty state, konfirmasi, format angka/tanggal Indonesia dan Inggris, dan pola yang terdengar seperti tulisan mesin. Satu file lain membahas penerjemahan |
+| `copywriting` | Teks yang harus meyakinkan: landing page, headline, harga, promo, iklan, app store, pesan. Pesannya dulu baru kata-katanya, dan hanya klaim yang ada sumbernya. Empat file lain: klaim (dengan Etika Pariwara Indonesia dan UU Perlindungan Konsumen), urutan dan panjang per tempat, suara brand untuk tim, bahasa Indonesia |
+| `data-visualization` | Memilih grafik yang aksesibel, memeriksa metrik dan skala, menangani data kosong, dan membangun tabel dengan `fill_from_data` |
+| `usability-review` | Menilai layar atau alur tanpa mengedit: menelusuri tugas, sepuluh heuristik Nielsen, tingkat keparahan 0–4, pola menipu, dan laporannya |
+| `design-handoff` | Menyiapkan catatan dan tautan dengan `prepare_handoff`, menghubungkan dan memeriksa alur prototipe dengan `link_prototype`, lalu membandingkan hasil implementasi dengan desain |
 
 Skill tersedia lewat tiga jalur:
 
 - **Tool `get_skill`:** agent membacanya sendiri sebelum mulai. Instruksi server dan deskripsi `build_design` mengarahkan agent ke skill yang sesuai. Agent tetap memutuskan sendiri apakah mengikutinya; kalau tidak, minta agent membaca `ui-design` dulu. Parameter `file` membuka file yang dirujuk skill.
-- **Resource MCP:** `skill://figma-bridge/<nama>` dan `skill://figma-bridge/ui-design/references/<file>.md`, bisa dilampirkan manual.
+- **Resource MCP:** `skill://figma-bridge/<nama>`, dan `skill://figma-bridge/<nama>/references/<file>.md` untuk file milik sebuah skill, bisa dilampirkan manual.
 - **Prompt MCP:** perintah siap pakai yang menyertakan skill terkait.
 
 | Prompt | Fungsi |
 | --- | --- |
 | `design_screen` | Rancang layar dari brief (argumen `brief`, opsional `platform`) |
 | `polish_screen` | Rapikan layar yang sudah jadi pada salinan di sebelah aslinya (opsional `nodeId` dan `notes`) |
-| `audit_design` | Tinjau frame tanpa mengedit: aksesibilitas, copy, konsistensi token |
+| `audit_design` | Tinjau frame tanpa mengedit: usability, aksesibilitas, copy, konsistensi token |
 | `setup_design_system` | Buat atau perluas variable, style, dan komponen |
 | `review_copy` | Usulkan perbaikan teks; diterapkan setelah disetujui |
 

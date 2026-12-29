@@ -32,7 +32,7 @@
 - **Beberapa agent bisa berbagi satu file.** Sampai sepuluh sesi, misalnya Claude Code dan Codex, bisa tersambung sekaligus. Editnya bergiliran, dan tiap agent punya tab sendiri di jendela plugin serta kursor sendiri di kanvas.
 - **Periksa edit yang terputus.** Bridge mengelompokkan edit untuk undo bila memungkinkan. Perubahan sebagian bisa tertinggal jika operasi gagal.
 - **Berujung ke kode.** Token menjadi CSS, tema Tailwind v4, atau JSON; layer menjadi file SVG, PNG, JPG, atau PDF di project Anda.
-- **Membawa pengetahuan desain.** Enam skill bawaan mencakup apa yang didesain, cara membangunnya di Figma, merapikan layar yang sudah jadi, design system, aksesibilitas, dan teks antarmuka.
+- **Membawa pengetahuan desain.** Sepuluh skill bawaan mencakup apa yang didesain, cara membangunnya di Figma, merapikan layar yang sudah jadi, design system sampai tingkat perusahaan, aksesibilitas, teks antarmuka, copywriting, grafik data, tinjauan usability, dan serah terima ke developer.
 
 ## Mulai cepat
 

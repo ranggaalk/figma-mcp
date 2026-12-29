@@ -1,17 +1,19 @@
 ---
 name: ux-writing
-description: Writing and reviewing the text inside designs - buttons, labels, helper and error messages, empty states, confirmations, notifications, numbers, dates and currency - in clear, specific language that does not sound machine-written, with English and Indonesian conventions. Read whenever a design contains interface copy, or when asked to review or rewrite copy in a Figma file.
+description: Writing and reviewing interface copy in Figma, including buttons, labels, errors, confirmations, notifications, numbers, dates and currency. Covers English and Indonesian conventions, localization, translation review and resolving conflicts in sync_copy. Read when designing, reviewing, translating or editing product text.
 ---
 
 # Writing interface text
 
 Interface text is part of the design. People read it to decide what to do next, usually in a hurry. Good copy names things the way users do, says what will happen, and stops.
 
+For text that has to persuade (landing pages, promos, ads), read `copywriting`; its `references/voice.md` helps a team write down one voice for both. For a second language, or a design that will be translated: `references/localization.md`.
+
 ## Principles
 
 - **Say what happens.** "Delete key" is better than "Confirm"; "Top up balance" is better than "Continue".
 - **Use the user's words**, not internal ones (not a database name or a team's jargon).
-- **Be specific.** "Payment failed: the card was declined" is better than "Something went wrong".
+- **Use the known outcome.** Say “Card declined” only with a confirmed decline. After a timeout, tell people that the outcome is unknown and how to check it before paying again.
 - **Be brief.** Cut words that do not change the meaning, and put the important word first.
 - **Be consistent.** One term per concept everywhere: do not switch between "key", "API key" and "token" for the same thing.
 - **Use sentence case** for buttons, headings and labels. Title Case and ALL CAPS are harder to read.
@@ -63,7 +65,7 @@ Interface text is part of the design. People read it to decide what to do next, 
 - Choose "Anda" or "kamu" and keep it everywhere; do not mix them.
 - Do not mix languages within a sentence. Keep established technical terms that users already say ("API key", "token", "endpoint") instead of forcing awkward translations.
 - Buttons use the base verb: "Simpan", "Buat key", "Isi saldo", "Hapus".
-- Indonesian text often runs longer than English. Design for about 30 % more length: let text hug or wrap rather than giving it a fixed width, and check with `preview_design` and `longerText: 30`.
+- Allow labels to grow and paragraphs to wrap. When temporary copies are permitted, try `preview_design` with `longerText: 30` as a stress test. Verify the actual Indonesian strings too.
 
 ## Copy that sounds machine-written
 
@@ -78,15 +80,15 @@ Remove these and say the concrete thing instead:
 
 ## Reviewing copy in a file
 
-1. `find_nodes` with types `["TEXT"]`, `fullText: true` and `withinNodeId` set to the screen. This lists every text with its id, layer path and content.
+1. Run `find_nodes` with `types: ["TEXT"]`, `fullText: true`, `limit: 500` and `withinNodeId` set to the screen. If `omitted` appears, search smaller subtrees. Text can still be cut after 2,000 characters. Read long visible content with `get_code_context` and `expandInstances: true`. Check hidden states separately.
 2. Propose changes as a table:
 
    | Where | Current | Proposed | Why |
    | --- | --- | --- | --- |
    | `12:40` Dialog / Primary | OK | Delete key | Names the action |
 
-3. Ask before applying. Then:
+3. For a review, wait for approval before applying. Use `save_checkpoint` before changing existing work. Recheck the ids and wording against the current file.
    - Plain text layers: `update_nodes` with `text`. Fonts are handled for you.
    - Text inside instances: set the component's text property (`props`) or override the layer (`texts`) with `update_nodes` on the instance.
-   - Many texts at once, a review by someone else, or a translation: `sync_copy` exports the screen's text to a JSON or CSV file and applies the edited file. With `copyName` the texts go into a copy of the screen, for another language.
+   - For a bulk edit or translation, use `sync_copy`. See `references/localization.md` for the file format, conflict checks and how to avoid updating the wrong frame.
 4. Check the result. Longer text can wrap or overflow, so read the `check` field and look at a screenshot.

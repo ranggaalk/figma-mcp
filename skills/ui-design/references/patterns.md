@@ -68,4 +68,4 @@ Dashboard · List or table · Detail · Form · Checkout · Settings and team ·
 Empty: what will be here, and the one action that fills it. Loading: the shape of what comes, nothing that jumps afterwards. Error: what happened, what is still safe, what to do, in words the user knows. No blame, no codes in front.
 
 ## Charts
-Choose by question: change over time → line; compare a few → bars, sorted; parts of one whole → one split bar; plan against actual → both on the same axis. Label directly in place of a legend; one emphasised series, the rest grey; bars start at zero; say the finding in the title. Watch for labels that run over lines, dots or each other near "today": put them on free ground or drop the less useful one. If a dedicated chart skill is available, read it for anything beyond this.
+Use a line for change over time, sorted bars for comparison, a split bar for parts of one whole. Put plan and actual on the same scale. Label directly and emphasise the series that matters. Check collisions near the latest point. For a snapshot, state the finding in the title. In figma-bridge read `data-visualization` for live metrics, missing values and chart geometry.

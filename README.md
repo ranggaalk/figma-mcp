@@ -32,7 +32,7 @@
 - **Several agents can share a file.** Up to ten sessions, such as Claude Code and Codex, connect at once. Their edits take turns, and each agent has its own tab in the plugin window and its own cursor on the canvas.
 - **Inspect interrupted edits.** The bridge groups edits for undo where possible. A failed call can leave partial changes.
 - **It ends in code.** Tokens become CSS, a Tailwind v4 theme or JSON, and layers become SVG, PNG, JPG or PDF files in your project.
-- **It brings design knowledge.** Six built-in skills cover what to design, how to build it in Figma, polishing a finished screen, design systems, accessibility and UX writing.
+- **It brings design knowledge.** Ten built-in skills cover what to design, how to build it in Figma, polishing a finished screen, design systems up to company level, accessibility, UX writing, copywriting, charts, usability reviews and handoff to developers.
 
 ## Quick start
 

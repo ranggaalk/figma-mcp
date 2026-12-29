@@ -164,23 +164,27 @@ The server carries design knowledge as skills (`skills/<name>/SKILL.md`), writte
 | Skill | Content |
 | --- | --- |
 | `ui-design` | What to design, in Figma or in code: tell a new design from a rework or a tidy-up, find one idea from the subject, choose type and colour, compose, test the edge cases, judge the picture. Seven more files hold the details: direction, foundations, kinds of screens, rework, critique, Figma, web |
-| `design-direction` | How to build a screen with these tools: understand the task, read the file's design system, plan, build with `build_design`, then review. Includes the habits that make a design look generic |
+| `design-direction` | Plan, build and review a screen using the file's design system. Includes responsive layout trials, editing alongside other agents and recovery after interrupted calls |
 | `polish-screen` | Making a finished screen look less generic or more refined: work on a copy, measure, five passes (spacing, corners, alignment and icons, type, content), one comparison with the original. No information may be lost |
-| `design-system` | Building variables (primitives → semantic with Light/Dark modes, spacing, radius), text and effect styles, and components with variants and properties, then auditing and tidying them |
-| `accessibility` | WCAG 2.2 AA while designing: contrast, text and target sizes, focus and error states, color never as the only sign, handoff notes, and how to audit without editing |
-| `ux-writing` | Interface text: buttons, labels, errors, empty states, confirmations, Indonesian and English number and date formats, and patterns that sound machine-written |
+| `design-system` | Build and audit variables, styles and components. Five references cover token architecture and formats, component states and quality, documentation, governance and scoped migrations |
+| `accessibility` | Apply WCAG 2.2 while designing. Audit existing states without editing, inspect contrast and targets, and specify focus, input, error recovery and runtime tests |
+| `ux-writing` | Interface text: buttons, labels, errors, empty states, confirmations, Indonesian and English number and date formats, and patterns that sound machine-written. One more file covers translation |
+| `copywriting` | Text that has to persuade: landing pages, headlines, pricing, promos, ads, app stores, messages. The message before the words, and only claims with a source. Four more files: claims (with the Indonesian advertising code and consumer law), order and length per place, brand voice for a team, Indonesian |
+| `data-visualization` | Choose accessible charts, check metrics and scales, handle missing values and build a table with `fill_from_data` |
+| `usability-review` | Judging a screen or flow without editing: walking through tasks, Nielsen's ten heuristics, severity 0–4, deceptive patterns, a report |
+| `design-handoff` | Prepare notes and links with `prepare_handoff`, connect and verify prototype paths with `link_prototype` and compare the implementation with the design |
 
 They are available in three ways:
 
 - **The `get_skill` tool:** the agent reads one before it starts. The server's instructions and the description of `build_design` point it to the right skill. An agent decides for itself whether it follows them; if it does not, ask it to read `ui-design` first. `file` opens one of the files a skill refers to.
-- **MCP resources:** `skill://figma-bridge/<name>`, and `skill://figma-bridge/ui-design/references/<file>.md`, which you can attach yourself.
+- **MCP resources:** `skill://figma-bridge/<name>`, and `skill://figma-bridge/<name>/references/<file>.md` for the files of a skill, which you can attach yourself.
 - **MCP prompts:** ready-made commands that include the related skills.
 
 | Prompt | What it does |
 | --- | --- |
 | `design_screen` | Design a screen from a brief (argument `brief`, optional `platform`) |
 | `polish_screen` | Polish a finished screen on a copy next to the original (optional `nodeId` and `notes`) |
-| `audit_design` | Review a frame without editing: accessibility, copy, token consistency |
+| `audit_design` | Review a frame without editing: usability, accessibility, copy, token consistency |
 | `setup_design_system` | Create or extend variables, styles and components |
 | `review_copy` | Propose better text; applied after you approve |
 

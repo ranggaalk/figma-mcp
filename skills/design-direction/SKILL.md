@@ -1,6 +1,6 @@
 ---
 name: design-direction
-description: How to design a new screen, flow or section in Figma so it looks intentional rather than template-made. Covers reading the brief and the file's design system, planning hierarchy, tokens and layout before building, building with build_design, and reviewing with screenshots and check_design. Read before creating any new screen or major section.
+description: Plan and build Figma screens and flows with the file's design system, build_design and check_design. Includes responsive layout tests, working in a shared file with other agents and recovering from interrupted edits. Read before creating a new screen or major section, or when continuing work after a timeout.
 ---
 
 # Designing a screen
@@ -17,11 +17,11 @@ Write down, in one or two sentences, before touching the canvas:
 
 If the brief is thin, make reasonable assumptions and state them in your reply.
 
-Use realistic content in the product's language: real-looking names, amounts, dates, long and short values. Placeholder text ("Title", "Lorem ipsum", "Button") hides the problems real content causes: long names that wrap, big numbers that overflow, empty lists.
+Use the facts you were given, in the product's language, and fill the rest of a mockup with believable content: names, amounts, dates, one very long value, an empty list. Say in your report what is invented, not on the screen. Keep private records out.
 
 ## 2. Read the file before designing
 
-1. `get_status`: confirm the connection, and whether the Figma window is visible (screenshots need it).
+1. `get_status` first. Confirm file, page and visibility. For shared files, multiple connections or an interrupted edit, read `references/shared-files.md` before writing.
 2. `get_document_info`: pages and existing screens. Look for screens your new one sits next to.
 3. `get_styles`: variables (and their modes, such as Light/Dark), text styles, effect styles.
 4. `get_components`: components with their properties and variant options. Read their descriptions; they often hold usage rules ("one primary button per view").
@@ -58,25 +58,25 @@ Then compare the plan with the brief and the list below, and change anything tha
 - Name layers by role ("Header", "Plan usage", "Primary action"), never "Frame 12".
 - Common screen sizes: 1440 wide for desktop, 390 for mobile. Let the height hug the content unless you are showing a single viewport.
 - Inside the screen, use auto layout throughout. `width: "fill"` for content that should stretch; `align: "space-between"` to push items to opposite edges; absolute positioning only for overlays.
-- For cards in rows and columns, use `layout: "grid"` with `columns` (a number, or sizes such as `[240, "fill"]`) and children with width "fill". It stays aligned when the width changes, which wrapped rows do not.
+- Use `layout: "grid"` with `columns` such as `[240, "fill"]` for shared tracks. For breakpoints, wrapping and test cases read `references/responsive.md`.
 - Icons: use the file's own icon components first, otherwise `find_icons` and `{ "type": "svg", "icon": "search" }`.
 - For overlays and marks that sit on an edge (an active-tab bar, a badge on a corner, a rule mark), use `absolute: true` with `x`, `y` and `constraints`, for example `{ "horizontal": "stretch", "vertical": "bottom" }`, so they follow the frame when its size changes.
 - A frame's border takes layout space: in an auto-layout frame built here, a 1px stroke moves the children in by 1px. Do not add padding for it as well.
 - **Spacing**: take values from the scale, and keep gaps inside a group smaller than gaps between groups (for example 8 inside a field, 16 between fields, 32 between sections).
 - **Type**: stay within the file's text styles. Body text reads best at 45 to 80 characters per line.
 - **States**: for screens that show data, consider the empty, loading and error versions, and what happens with very long values.
-- Repeating content: design one card or row, then `fill_from_data` repeats it with real records. For other logic, `execute_code` with `h.build` uses the same spec format.
+- Repeating content: design one card or row, then `fill_from_data` repeats it with the records. For tables of figures read `data-visualization`, for a working prototype `design-handoff`.
 
 ## 5. Review
 
-1. Read the `check` field that `build_design` and `update_nodes` return, and fix every error and warning before moving on.
+1. Read any `check` returned by `build_design` or `update_nodes`. Verify warnings against the visible design and repair confirmed problems within scope.
 2. Look at the result: `screenshot: true` on the build call, or `export_node`.
    - Does the primary action stand out, and only one?
    - Squint test: is the hierarchy clear from the shapes alone?
    - Is anything cut off, cramped, or floating without a reason?
    - Does it belong next to the neighbouring screens?
-3. Run `check_design` on the finished frame. `fix_design` repairs the findings with one certain answer; fix the rest with `update_nodes`.
-4. Run `preview_design` with the widths the screen must support, the other mode if there is one, and `longerText: 40`. Fix what breaks: usually a fixed width that should be "fill", or a text that should wrap.
+3. Run `check_design` on the finished frame. Preview eligible changes with `fix_design` using the frame id, `rules` and `dryRun: true`. Apply only intended fixes. Use `update_nodes` for individual adjustments.
+4. Where temporary copies are allowed, try `preview_design` at supported widths, other modes and `longerText: 40`. Check existing frames only in a read-only review.
 5. For the finishing touches (spacing, corners, alignment, type), follow sections 2 and 3 of the `polish-screen` skill (`get_skill`), without a copy.
 
 If the Figma window is hidden, screenshots are skipped. Say that the visual check is still pending; do not claim the design looks right without having seen it.
@@ -91,4 +91,4 @@ If the Figma window is hidden, screenshots are skipped. Say that the visual chec
 
 ## 7. Report
 
-Select the result with `show_in_figma` when it is not in view. Tell the user what you built (frame name and id), the main decisions, the assumptions you made, and anything you could not verify (for example, no screenshot because the window was hidden).
+Give the frame name and id, decisions, assumptions and unverified cases. Use `show_in_figma` only when changing the user's view is welcome.

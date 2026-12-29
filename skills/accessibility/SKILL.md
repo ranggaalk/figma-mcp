@@ -5,14 +5,14 @@ description: Accessibility at design time in Figma, following WCAG 2.2 level AA 
 
 # Accessibility in designs
 
-Many accessibility problems are decided in the design: colours, sizes, states, wording, and the order things appear in. This skill covers those, based on WCAG 2.2 level AA. Semantics such as headings, landmarks and ARIA are implemented in code, but the design should say what they are (see "Handoff notes").
+Use WCAG 2.2 A and AA to guide web design. A Figma review can identify visible barriers and specify behaviour for code. It cannot establish conformance. For a scoped read-only audit, evidence limits and retests use `references/audit.md`. For keyboard flows, sign-in, forms and status changes use `references/interactions.md`.
 
-## Requirements
+## Design checks
 
 ### Contrast
 
-- **Text**: at least **4.5:1** against its background. **Large text** (at least 24 px regular, or 18.66 px bold) needs **3:1**. (WCAG 1.4.3)
-- **Non-text**: at least **3:1** for anything needed to see or operate a control: input borders, checkbox and toggle outlines, focus indicators, meaningful icons, chart lines and bars. (1.4.11)
+- **Text** needs **4.5:1**. For large text (18 pt regular or 14 pt bold, about 24 or 18.67 CSS px), **3:1** suffices. Check the implemented weight and size before taking this allowance. Logotypes, incidental text and inactive controls have exceptions (1.4.3).
+- **Non-text** cues needed to identify controls, states and meaningful parts of graphics need **3:1** against adjacent colours (1.4.11). Check the actual boundary or mark. Decorative details can have less contrast.
 - **Placeholder and helper text** is still text people read; keep it at 4.5:1. Better still, use a visible label and keep the placeholder as an example only.
 - **Disabled controls** are exempt, but they must still look clearly disabled.
 - **Both themes**: if the file has Light and Dark modes, check frames in each mode.
@@ -26,19 +26,16 @@ Many accessibility problems are decided in the design: colours, sizes, states, w
 
 ### Text size and reflow
 
-- Body text: 14 to 16 px on desktop and 16 px on mobile. Inputs on mobile are at least 16 px, or iOS zooms the page.
-- Body line height of at least 1.4, and lines of at most about 80 characters.
-- Avoid all caps for anything longer than a short label.
-- Layouts must survive 200 % zoom and narrow widths (1.4.4, 1.4.10): give text boxes hug height rather than fixed height, and avoid text placed absolutely over other content.
+- As starting points try 16 px body text, 1.5 line height and short lines. WCAG AA sets no single minimum body size.
+- Test resizing text up to 200% (1.4.4) separately from reflow at 320 CSS px wide for vertically scrolling pages (1.4.10). Keep two-dimensional scrolling local to content that requires it, such as a wide data grid. Give wrapping text and its parents room to grow. Test user spacing overrides too (1.4.12).
 
 ### Targets and spacing
 
-- Interactive targets are at least **24 × 24 px** with space around them (2.5.8). For touch, aim for **44 × 44 px** (iOS) or **48 × 48 px** (Material).
-- Small icons can sit inside a larger tappable area; the area is what counts.
+- Aim for **24 × 24 CSS px** or larger for pointer targets (2.5.8). Check exceptions including spacing before calling a smaller target a failure. Measure the hit area around the icon. For comfortable touch targets try 44–48 px as a design goal.
 
 ### States
 
-- Every interactive component has a visible **focus** state with at least 3:1 contrast, typically a 2 px ring (2.4.7). Component sets should have Default, Hover, Focus, Pressed and Disabled variants; inputs also need Error.
+- Show keyboard focus (2.4.7). Ensure author content never fully hides the focused control (2.4.11). Aim to show it all. A contrasting 2 px ring is one design choice. The area and state-change test in 2.4.13 is AAA.
 - Errors appear next to the field, say what is wrong and how to fix it, and keep what the user typed (3.3.1, 3.3.3).
 - Labels are visible and stay visible while typing (3.3.2). Mark required fields with text ("Required"), or explain the asterisk.
 
@@ -50,9 +47,9 @@ Many accessibility problems are decided in the design: colours, sizes, states, w
 
 ## Handoff notes
 
-Add these to the design when they are not obvious from the layout. `prepare_handoff` puts them on the layers as Dev Mode notes (category "Accessibility"):
+In a review return proposed notes in the report. When editing is authorised, `prepare_handoff` can put them on the relevant layers as Dev Mode notes (category "Accessibility").
 
-- Heading levels: one H1 per page, and the visual hierarchy mapped to H2, H3.
+- Heading levels that describe the hierarchy, for example one H1 followed by H2 sections and H3 subsections.
 - Landmarks: header, navigation, main content, footer.
 - Reading and focus order, especially where the visual order differs from the layer order.
 - Names for icon-only buttons and images that carry meaning; decorative images marked as decorative.
@@ -60,28 +57,8 @@ Add these to the design when they are not obvious from the layout. `prepare_hand
 
 ## Auditing a frame (read-only)
 
-Do not edit while auditing unless asked. Steps:
+Use `check_design` on the agreed id. Follow up with `find_nodes` scoped by `withinNodeId`, `get_node` and `export_node`. Compare only existing states. Skip `preview_design` because it creates temporary copies. Report gaps in coverage, including missing variants and the behaviour that still needs a running product.
 
-1. `check_design` on the frame. It reports text that overflows its box, missing fonts, text contrast below AA with the measured ratio, content cut off by clipping frames, and colours not linked to tokens.
-   It also reports controls under 24 px (warning) or under 44 px on phone screens (info), and borders and icons of controls below 3:1.
-   Its limits: contrast is measured against the nearest solid background, so text on images or gradients is skipped. It recognises controls by their name, prototype links or component, so a button called "Frame 12" is missed. Instance contents are checked in their main component.
-   `preview_design` shows the frame in Dark mode, at narrow widths and with longer text, with the problems each of them adds.
-2. Check what it does not cover:
-   - `find_nodes` with types `["INSTANCE"]` to find interactive elements whose names do not say so.
-   - `audit_design_system` lists interactive components without Focus, Disabled or Error variants.
-   - `get_node` on inputs and their surroundings to check labels, helper text and error messages.
-   - `export_node` (window must be visible) to judge colour-only meaning, focus visibility and density by eye.
-3. Report each issue with:
-   - severity: **blocker** (cannot be used), **major** (hard to use), or **minor**;
-   - the WCAG criterion;
-   - node id and layer path;
-   - what is wrong, with numbers (ratio, size);
-   - the fix, naming the token or component variant to use.
+For each finding give severity by user impact, criterion, id and path, evidence, smallest fix and a way to retest. Separate observations from suspected risks. For example, a 16 px icon may be in a 44 px button. Report a target issue only after checking its parent and neighbouring controls.
 
-   A table works well:
-
-   | Severity | Criterion | Where | Problem | Fix |
-   | --- | --- | --- | --- | --- |
-   | major | 1.4.3 Contrast | `12:34` Login / Form / Placeholder | 2.4:1 on #F8FAFC | Use `text/secondary` (4.6:1) |
-
-4. Ask before fixing. When fixing, call `save_checkpoint` first and use `update_nodes`, then run `check_design` again. `fix_design` only applies fixes with one certain answer, and never picks new colours for you. It also corrects nested corner radii and links tokens; pass `rules: ["text-overflow"]` to only enlarge text boxes.
+Apply repairs only when requested. Use `save_checkpoint` before editing existing work, `update_nodes` on the affected ids and `check_design` again. `fix_design` can grow overflowing text boxes with `rules: ["text-overflow"]`. It cannot choose a readable colour or confirm keyboard behaviour.

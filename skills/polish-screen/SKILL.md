@@ -13,14 +13,14 @@ If the screen follows the file's design system, fix only what departs from it. "
 
 A screen you just built needs no copy: go to 2.
 
-1. Find the frame with `get_selection` or `find_nodes`, and read it with `get_node`.
+1. Confirm the file with `get_status`. Use the supplied id or resolve the intended frame once with `get_selection` or `find_nodes`. Read it with `get_node`. In a shared file follow `design-direction`, `references/shared-files.md`.
 2. If the design is not yours, call `save_checkpoint`.
 3. Copy it with `edit_layers`, to x = the original's x + width + 100:
    `{"operations":[{"action":"copy","nodeId":"1:2","x":1540,"y":0,"name":"Dashboard (polished)"}]}`
-   The new id is in `copies`. If that spot is taken, leave out x and y on the page; in a section or frame pick another, or it covers the original.
+   Use `done[0].copies[0]` for all further calls. If that spot is taken, leave out x and y on the page. Check the parent before copying inside a section or frame. In auto layout another child can move existing ones.
 4. Change only the copy. Main components, variables and styles are shared: report what should change there.
 
-If the user wants it in place, still copy, name the copy "(before)", polish the original, and delete the copy after step 5.
+If the user wants it in place, still copy, name the copy "(before)", polish the original, and delete that copy after step 5. Skip it only where a copy would move its neighbours, as in auto layout: then capture the original with `export_node` and record text and actions before editing. In a review only, report proposed changes and skip all writes.
 
 ## 2. Measure
 
@@ -29,7 +29,7 @@ If the user wants it in place, still copy, name the copy "(before)", polish the 
 
 Take values from the tokens first, then from what the screen repeats most, then from the numbers below.
 
-Then run `fix_design` with the same `nodeId` (the original is still selected) for what has one certain answer.
+For edits, run `fix_design` with the target `nodeId`, `dryRun: true` and only the permitted `rules`. Check the proposed changes against the brief before applying the same scope with `dryRun: false`.
 
 ## 3. Five passes
 
@@ -45,7 +45,7 @@ Info findings can be deliberate: uppercase labels or equal cards are a fault onl
 
 ## 4. What must stay
 
-Information, numbers, data, actions, the order of sections, brand colours and fonts. Compare the texts with `execute_code`, the untouched version first:
+Keep information, numbers, actions, section order, brand colours and fonts. Use `get_code_context` with `nodeId` and `expandInstances: true` on both versions. Compare visible text by role and destination, including repeated labels. Follow any truncation note by reading subtrees. If scripts are allowed, this optional `execute_code` check compares the visible strings of two frames, the untouched one first. It misses a price swapped between two rows.
 
 ```js
 const texts = (n) => (!n.visible ? [] : n.type === "TEXT" ? [n.characters] : [].concat(...(n.children || []).map(texts)));
@@ -70,4 +70,4 @@ Repair what got worse, or put the old values back. One round, then stop. If the 
 
 ## 6. Report
 
-Select the frames with `show_in_figma`. Say what changed per pass, with numbers ("card padding 14, 16, 18 → 16"), what you left alone and why, and what needs the user's eye.
+Give ids and changes per pass, with numbers ("card padding 14, 16, 18 → 16"), what you left alone and why, and what needs the user's eye. Use `show_in_figma` only if moving the view is appropriate.
