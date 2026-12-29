@@ -117,6 +117,135 @@ test("letters that reach out of their box are not text that does not fit", async
   }
 });
 
+/** One text of 40 px (22 px a letter in the mock) on a screen; what the check says about it. */
+const narrow = (characters, width, props = {}) => {
+  const ids = screen((s) => {
+    const t = text(s, characters, { size: 40, name: "Price" });
+    const { height, ...rest } = props;
+    if (width) t.resize(width, t.height);
+    if (height) t.resize(width, height);
+    Object.assign(t, rest);
+    return { text: t.id };
+  });
+  return check(ids.screen, { minSeverity: "error" }).then((report) => report.issues.filter((i) => i.nodeId === ids.text));
+};
+const SHADOW = [{ type: "DROP_SHADOW", color: { r: 0, g: 0, b: 0, a: 0.3 }, offset: { x: 0, y: 8 }, radius: 60, spread: 0, visible: true, blendMode: "NORMAL" }];
+
+test("finds words that come apart in a box that is too narrow for them", async () => {
+  // Found in Figma: "Rp120.000" in 10 px runs downwards, one letter on a line, and nothing sticks out.
+  const [issue, ...more] = await narrow("Rp120.000", 10);
+  assert.deepEqual([issue.rule, issue.severity, more.length], ["text-overflow", "error", 0]);
+  assert.equal(issue.message, "Its words come apart, with a few letters on each line: the box is only 10 px wide.");
+  assert.match(issue.suggestion, /wider box, width "hug"/);
+
+  const broken = {
+    "one letter fits": ["Rp120.000", 30],
+    "two letters fit": ["Rp120.000", 45],
+    "a word of two letters": ["Ya", 10],
+    "a number": ["12", 25],
+    "several words": ["Halaman menu", 10],
+    "a word with a hyphen": ["nasi-ayam", 10],
+    "a line height in pixels": ["Menu", 10, { lineHeight: { unit: "PIXELS", value: 60 } }],
+    "a line height in percent": ["Menu", 10, { lineHeight: { unit: "PERCENT", value: 100 } }],
+    "space between paragraphs": ["Menu\nHarga", 10, { paragraphSpacing: 30 }],
+    "a box with room for one line": ["Rp120.000", 10, { height: 48 }],
+    "a box that is higher than its text": ["Rp120.000", 10, { height: 900 }],
+    "a shadow": ["Rp120.000", 10, { effects: SHADOW }],
+    "one word among others that fit": ["a b keranjang", 30],
+    "syllables": ["Halaman menu", 60],
+  };
+  for (const [name, args] of Object.entries(broken)) {
+    const found = await narrow(...args);
+    assert.deepEqual(found.map((i) => i.message.slice(0, 21)), ["Its words come apart,"], name);
+  }
+});
+
+test("lines that end between words, or where the writer ended them, are not words that come apart", async () => {
+  const whole = {
+    "a text that hugs": ["Rp120.000", 0],
+    "a box as wide as the word": ["Menu", 90],
+    "one letter": ["R", 4],
+    "words of one letter": ["a b c d", 10],
+    "short words, each on its line": ["di ke ya", 46],
+    "a line break after every letter": ["M\nE\nN\nU", 24],
+    "with space between them": ["M\nE\nN\nU", 24, { paragraphSpacing: 60 }],
+    "empty lines": ["Ya\n\n\n\nOK", 46],
+    "parts of a date": ["2026-12-29", 112],
+    "a script that breaks anywhere": ["メニュー表", 40],
+    "emoji": ["🙂🙂🙂", 40],
+    "one line in a high box": ["OK", 46, { height: 400 }],
+    "the same in a high box, with space between them": ["M\nE\nN\nU\nOK", 50, { paragraphSpacing: 60, height: 900 }],
+    "words of one and two letters in a high box": ["a b c d e fg", 30, { height: 900 }],
+    "very open lines in a high box": ["di ke", 46, { lineHeight: { unit: "PIXELS", value: 200 }, height: 900 }],
+    "very open lines": ["OK", 46, { lineHeight: { unit: "PIXELS", value: 200 } }],
+    "a long address in a column": ["https://example.com/menu/nasi-ayam-goreng-sambal", 220],
+    "nothing at all": ["", 10],
+    "only spaces": ["   ", 10],
+  };
+  for (const [name, args] of Object.entries(whole)) assert.deepEqual((await narrow(...args)).map((i) => i.message), [], name);
+});
+
+test("very tall letters and lines are not taken for more lines", async () => {
+  // Heights in font sizes, measured in Figma: of the box, and of the letters from top to bottom.
+  const measured = {
+    "Playwrite CL, fj, line height 100%": ["fj", 55, 1, 1.8, { lineHeight: { unit: "PERCENT", value: 100 } }],
+    "Playwrite CL, ill": ["ill", 80, 2.225, 1.17],
+    "Amiri Quran, three words": ["di ke ya", 55, 7.35, 5.6],
+  };
+  for (const [name, [characters, width, box, letters, props = {}]] of Object.entries(measured)) {
+    const ids = screen((s) => {
+      const t = text(s, characters, { size: 40 });
+      t.resize(width, t.height);
+      Object.assign(t, props);
+      Object.defineProperties(t, {
+        height: { configurable: true, value: box * 40 },
+        fillGeometry: { configurable: true, value: [{ windingRule: "NONZERO", data: `M0 0 L20 0 L20 ${letters * 40} L0 ${letters * 40} Z` }] },
+      });
+    });
+    assert.deepEqual((await check(ids.screen, { minSeverity: "error" })).issues, [], name);
+  }
+});
+
+test("a text squeezed by its row is reported as soon as it is built, and is not repaired by making it higher", async () => {
+  const row = (extra) => ({
+    type: "frame", name: "Row", layout: "horizontal", width: 200, height: 40, clip: true, fill: "#FFFFFF",
+    children: [{ type: "rect", name: "Photo", width: 190, height: 24, fill: "#DDDDDD" }, { type: "text", name: "Price", text: "Rp120.000", size: 16, width: "fill", ...extra }],
+  });
+  for (const extra of [{}, { height: 24 }]) {
+    const { nodes, check: found } = jsonOf(await server.call("build_design", { spec: row(extra) }));
+    const price = nodes.find((n) => n.name === "Price").id;
+    const problem = found.problems.find((p) => p.rule === "text-overflow");
+    assert.deepEqual([problem?.nodeId, problem?.severity], [price, "error"]);
+    assert.match(problem.message, /come apart.*only 10 px wide/);
+
+    const { height, textAutoResize } = await figma.getNodeByIdAsync(price);
+    const fixed = jsonOf(await server.call("fix_design", { nodeId: nodes[0].id, rules: ["text-overflow"] }));
+    assert.equal(fixed.fixed, 0);
+    assert.match(JSON.stringify(fixed.needsDecision), /too narrow for its words; make it wider/);
+    const after = await figma.getNodeByIdAsync(price);
+    assert.deepEqual([after.height, after.textAutoResize], [height, textAutoResize], "left as it was");
+  }
+});
+
+test("the outlines of a text are read only where its box is narrow", async () => {
+  // In Figma those of a text with 5000 letters are 4 MB and take 0.1 s.
+  const reads = async (width, characters = "Halaman menu sudah jadi. ".repeat(20)) => {
+    let times = 0;
+    const ids = screen((s) => {
+      const t = text(s, characters);
+      if (width) t.resize(width, t.height);
+      const outlines = t.fillGeometry;
+      Object.defineProperty(t, "fillGeometry", { configurable: true, get: () => (times++, outlines) });
+    });
+    await check(ids.screen);
+    return times;
+  };
+  assert.equal(await reads(300), 0);
+  assert.equal(await reads(10), 1);
+  assert.equal(await reads(0, "OK"), 0, "a text that hugs is never broken");
+  assert.equal(await reads(4, "R"), 0, "one letter cannot be");
+});
+
 test("finds clipped content and children sticking out of auto layout", async () => {
   const ids = screen((s) => {
     const clip = figma.createFrame();

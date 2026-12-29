@@ -165,7 +165,7 @@ server.registerTool(
     title: "Check a design for problems",
     description: [
       "Measure a frame and everything in it, and list what is off, each with the node id, its layer path, the numbers and a suggested fix. These are measurements, not a verdict: no findings does not mean the design is good, so look at a screenshot too.",
-      "- error: text that does not fit its fixed box, fonts that are not installed",
+      "- error: text that does not fit its fixed box, words that come apart in a box too narrow for them, fonts that are not installed",
       "- warning: content cut off or sticking out of its parent, layers outside their frame, frames left at Figma's 100 px default size, text contrast below WCAG AA, borders and icons of controls below 3:1, touch targets under 24 px, colors equal to a design token but not linked to it, copies that show another variable mode, content that eats into the padding, rows whose text starts 1-4 px off the line of the others",
       "- info: colors outside the palette, text without a text style, numbers equal to a token but not linked, default layer names, touch targets under 44 px on phones; and craft: corners that do not nest, groups no further apart than their contents, cards or icons of one kind with slightly different numbers, text under 12 px, fills nobody can see, two largest texts that compete, three or more small labels in spaced-out capitals, repeated headings, mixed year formats. Craft findings can be on purpose: judge each one.",
       'The full report adds measured: the gaps, paddings (top right bottom left), radii, text and icon sizes in use, most frequent first ("16×9" is 16 px, nine times).',

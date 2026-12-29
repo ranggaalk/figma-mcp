@@ -4,7 +4,7 @@
 
 import type { CommandParams } from "../../src/protocol";
 import { updateNodes } from "./builder";
-import { checkDesign, textOverflow, unlinkedColor, type Issue } from "./checks";
+import { checkDesign, comesApart, textOverflow, unlinkedColor, type Issue } from "./checks";
 import { isFarIn, isTooRound, matesElsewhere, nestedRadius, RADIUS_MARGIN, uniformRadius, type NestedRadius } from "./craft";
 import { loadFonts } from "./fonts";
 import { refreshVariables } from "./helpers";
@@ -145,7 +145,7 @@ class Fixer {
   }
 
   growText(node: SceneNode): Fix {
-    if (textOverflow(node as TextNode) === "sideways") return { undecided: [{ reason: "The text box is narrower than one letter; make it wider." }] };
+    if (comesApart(node as TextNode) || textOverflow(node as TextNode) === "sideways") return { undecided: [{ reason: "The text box is too narrow for its words; make it wider." }] };
     return { change: "Height now fits the text", apply: () => updateNodes([{ nodeId: node.id, props: { height: "hug" } }], () => "text-overflow") };
   }
 }

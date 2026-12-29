@@ -218,7 +218,7 @@ Teks skill ditulis untuk project ini. Sumber ide dan lisensinya tercantum di [sk
 
 | Tingkat | Aturan |
 | --- | --- |
-| error | teks tidak muat di kotaknya; font tidak terpasang |
+| error | teks tidak muat di kotaknya, atau kata-katanya terpotong menjadi beberapa huruf per baris karena kotaknya terlalu sempit; font tidak terpasang |
 | warning | konten terpotong oleh frame yang meng-clip; anak keluar dari parent auto layout; layer berada sepenuhnya di luar frame-nya; frame auto layout masih 100px bawaan; kontras teks di bawah WCAG AA; border dan ikon kontrol di bawah 3:1; target sentuh di bawah 24px; warna sama dengan token tapi tidak terhubung; salinan yang masih menampilkan warna mode variable lain (`stale-variable`); isi lebih panjang dari ruang di dalam padding frame-nya (`padding-eaten`); baris yang teksnya mulai beberapa piksel di luar garis baris lain (`near-alignment`) |
 | info | warna di luar palet file; teks tanpa text style; nama layer bawaan ("Frame 12"); target sentuh di bawah 44px di layar ponsel; aturan kerapian di bawah |
 
@@ -242,7 +242,7 @@ Aturan ini membandingkan layar dengan dirinya sendiri dan dengan variable di fil
 
 Kontrol (tombol, input, link, dan sejenisnya) dikenali dari nama layer, nama komponen, atau link prototipenya.
 
-`fix_design` memperbaiki enam aturan yang jawabannya bisa pasti: warna atau angka yang cocok dengan tepat satu token (`unlinked-token`, `unlinked-number`; untuk angka, nama atau scope token juga harus menyebut kegunaannya, misalnya `space/16` atau `radius/md`), teks yang cocok dengan tepat satu text style (`unstyled-text`), kotak teks yang terlalu pendek (`text-overflow`), sudut yang seharusnya mengikuti sudut di luarnya (`nested-radius`), dan `stale-variable`. Sisanya dikembalikan di `needsDecision` beserta pilihannya, misalnya sudut pada deretan kartu yang harus tetap seragam.
+`fix_design` memperbaiki enam aturan yang jawabannya bisa pasti: warna atau angka yang cocok dengan tepat satu token (`unlinked-token`, `unlinked-number`; untuk angka, nama atau scope token juga harus menyebut kegunaannya, misalnya `space/16` atau `radius/md`), teks yang cocok dengan tepat satu text style (`unstyled-text`), kotak teks yang terlalu pendek (`text-overflow`; yang terlalu sempit diserahkan kepada Anda), sudut yang seharusnya mengikuti sudut di luarnya (`nested-radius`), dan `stale-variable`. Sisanya dikembalikan di `needsDecision` beserta pilihannya, misalnya sudut pada deretan kartu yang harus tetap seragam.
 
 Tool yang mengubah desain otomatis menjalankan pemeriksaan ini dan melaporkan error dan warning di field `check`, jadi agent bisa langsung memperbaikinya. Isi instance diperiksa di komponen utamanya. Aturan `stale-variable` hanya jalan di `check_design`, karena Figma baru menyimpan warna hasil variable sesaat setelah sebuah panggilan selesai.
 

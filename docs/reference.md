@@ -196,7 +196,7 @@ The skill texts were written for this project. Their sources and licenses are in
 
 | Level | Rules |
 | --- | --- |
-| error | text that does not fit its box; a font that is not installed |
+| error | text that does not fit its box, or whose words come apart, a few letters on each line, because the box is too narrow; a font that is not installed |
 | warning | content cut off by a clipping frame; a child sticking out of its auto-layout parent; a layer completely outside its frame; an auto-layout frame left at the default 100 px; text contrast below WCAG AA; control borders and icons below 3:1; touch targets under 24 px; a color equal to a token but not linked to it; a copy that still shows the colors of another variable mode (`stale-variable`); content longer than the room inside its frame's padding (`padding-eaten`); a row whose text starts a few pixels off the line of the other rows (`near-alignment`) |
 | info | a color outside the file's palette; text without a text style; default layer names ("Frame 12"); touch targets under 44 px on phone screens; the craft rules below |
 
@@ -220,7 +220,7 @@ They compare the screen with itself and with the file's variables, not with a ho
 
 Controls (buttons, inputs, links and the like) are recognized by layer name, component name or prototype link.
 
-`fix_design` repairs the six rules that can have one certain answer: a color or number that matches exactly one token (`unlinked-token`, `unlinked-number`; for a number, the name or scope of the token also has to say what it is for, like `space/16` or `radius/md`), text that matches exactly one text style (`unstyled-text`), a text box that is too short (`text-overflow`), a corner that should follow the one around it (`nested-radius`), and `stale-variable`. The rest comes back in `needsDecision` with the options, such as the corners in a row of cards that should stay alike.
+`fix_design` repairs the six rules that can have one certain answer: a color or number that matches exactly one token (`unlinked-token`, `unlinked-number`; for a number, the name or scope of the token also has to say what it is for, like `space/16` or `radius/md`), text that matches exactly one text style (`unstyled-text`), a text box that is too short (`text-overflow`; one that is too narrow is left to you), a corner that should follow the one around it (`nested-radius`), and `stale-variable`. The rest comes back in `needsDecision` with the options, such as the corners in a row of cards that should stay alike.
 
 Tools that change a design run these checks and report errors and warnings in a `check` field, so the agent can fix them right away. The content of an instance is checked in its main component. The `stale-variable` rule runs only in `check_design`, because Figma stores a variable's resulting color shortly after a call ends.
 

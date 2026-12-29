@@ -318,6 +318,18 @@ export function createMockFigma(options = {}) {
       const { x, y } = absolutePosition(this);
       return { x, y, width: this.width, height: this.height };
     },
+    /** Texts only: the outlines of the letters, whatever the box, the fills, shadows or a clipping frame. */
+    get fillGeometry() {
+      if (this.type !== "TEXT") return [];
+      const { height, lines, lineHeight, between } = textNaturalSize(this, this._p.textAutoResize === "WIDTH_AND_HEIGHT" ? undefined : this.width);
+      if (!this._p.characters.trim()) return [];
+      const size = this._p.fontSize;
+      const capitals = size * 0.73;
+      const top = (lineHeight - capitals) / 2;
+      const last = height - lineHeight + top;
+      const letter = (y) => `M0 ${y} L${size * LETTER_WIDTH} ${y} L${size * LETTER_WIDTH} ${y + capitals} L0 ${y + capitals} Z`;
+      return [{ windingRule: "NONZERO", data: (lines > 1 || between ? [top, last] : [top]).map(letter).join(" ") }];
+    },
     get absoluteRenderBounds() {
       // Like Figma: drawn area, so glyphs that overflow, drop shadows, and
       // unclipped children all count.
@@ -330,7 +342,9 @@ export function createMockFigma(options = {}) {
         const size = this._p.fontSize;
         const left = /(^|\n)j/.test(this._p.characters) ? size * 0.05 : 0;
         const tight = Math.max(0, size * 1.2 - textNaturalSize({ _p: { ...this._p, characters: "x" } }).height) / 2;
-        box = { x: box.x - left, y: box.y - tight, width: box.width + left, height: box.height + 2 * tight };
+        // In a box narrower than one letter, the letters stick out to the right.
+        const wide = this._p.characters.trim() ? Math.max(box.width, size * LETTER_WIDTH) : box.width;
+        box = { x: box.x - left, y: box.y - tight, width: wide + left, height: box.height + 2 * tight };
       }
       let [x1, y1, x2, y2] = [box.x, box.y, box.x + box.width, box.y + box.height];
       for (const effect of this._p.effects ?? []) {
@@ -969,6 +983,8 @@ export function createMockFigma(options = {}) {
       const at = (i) => ({
         fontName: clone(this._charFonts[i] ?? this._p.fontName),
         fontSize: this._rangeSizes.findLast((r) => r.start <= i && r.end > i)?.size ?? this._p.fontSize,
+        lineHeight: clone(this._p.lineHeight),
+        paragraphSpacing: this._p.paragraphSpacing ?? 0,
         fills: clone(this._rangeFills.findLast((r) => r.start <= i && r.end > i)?.paints ?? this._p.fills),
         textDecoration: this._p.textDecoration,
         textCase: caseAt(this, i),
@@ -1022,6 +1038,13 @@ export function createMockFigma(options = {}) {
     set lineHeight(value) {
       requireTextFonts(this, "set_lineHeight");
       set(this, "lineHeight", clone(value));
+    },
+    get paragraphSpacing() {
+      return this._p.paragraphSpacing ?? 0;
+    },
+    set paragraphSpacing(value) {
+      requireTextFonts(this, "set_paragraphSpacing");
+      set(this, "paragraphSpacing", value);
     },
     get letterSpacing() {
       return clone(this._p.letterSpacing);
@@ -1511,6 +1534,7 @@ export function createMockFigma(options = {}) {
   const flowChildren = (node) =>
     (node._children ?? []).filter((c) => c._p.visible !== false && c._p.layoutPositioning !== "ABSOLUTE");
 
+  const LETTER_WIDTH = 0.55;
   function textNaturalSize(node, wrapWidth) {
     const size = node._p.fontSize;
     const lineHeight =
@@ -1519,15 +1543,30 @@ export function createMockFigma(options = {}) {
         : node._p.lineHeight?.unit === "PERCENT"
           ? (size * node._p.lineHeight.value) / 100
           : Math.round(size * 1.21);
-    const charWidth = size * 0.55;
+    const charWidth = size * LETTER_WIDTH;
+    // Measured in Figma: lines break between words, and inside a word that does not fit by itself,
+    // down to one letter on a line in a box narrower than that letter.
+    const room = wrapWidth ? Math.max(1, Math.floor(wrapWidth / charWidth + 1e-6)) : Infinity;
+    const paragraphs = node._p.characters.split("\n");
     let lines = 0;
     let widest = 0;
-    for (const paragraph of node._p.characters.split("\n")) {
-      const width = paragraph.length * charWidth;
-      widest = Math.max(widest, width);
-      lines += wrapWidth ? Math.max(1, Math.ceil(width / wrapWidth)) : 1;
+    for (const paragraph of paragraphs) {
+      widest = Math.max(widest, paragraph.length * charWidth);
+      lines += 1;
+      let used = 0;
+      for (const [, space, word] of paragraph.matchAll(/(\s*)([\u2e80-\uffff]|[^\s\u2e80-\uffff]+)/g)) {
+        if (used && used + space.length + word.length <= room) {
+          used += space.length + word.length;
+          continue;
+        }
+        if (used) lines += 1;
+        const more = word.length > room ? Math.ceil(word.length / room) - 1 : 0;
+        lines += more;
+        used = more ? word.length - more * room : word.length;
+      }
     }
-    return { width: Math.max(1, Math.round(widest)), height: lines * lineHeight };
+    const between = (paragraphs.length - 1) * (node._p.paragraphSpacing ?? 0);
+    return { width: Math.max(1, Math.round(widest)), height: lines * lineHeight + between, lines, lineHeight, between };
   }
 
   /**

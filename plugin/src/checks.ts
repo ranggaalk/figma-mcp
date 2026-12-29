@@ -91,6 +91,62 @@ export function textOverflow(node: TextNode): "sideways" | "upright" | undefined
   return upright > Math.max(TOLERANCE, size * LETTER_REACH.upright) ? "upright" : undefined;
 }
 
+/** Scripts and symbols that may break after every character, so that running downwards is normal for them. */
+const BREAKS_ANYWHERE = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u2190-\u2bff\u2e80-\uffff]/g;
+
+/** The letters in each piece of a text that Figma keeps on one line if it can, and the most lines without a break inside one. */
+function wordsOf(characters: string): { longest: number; lines: number } {
+  let longest = 0;
+  let lines = 0;
+  for (const line of characters.split(/[\n\u2028]/)) {
+    const words = line.replace(BREAKS_ANYWHERE, " x ").replace(/[-\u2010-\u2015\u2026/|]/g, "- ").split(/[\s\u00ad\u200b]+/).filter((word) => word !== "");
+    longest = Math.max(longest, ...words.map((word) => word.length));
+    lines += Math.max(1, words.length);
+  }
+  return { longest, lines };
+}
+
+/** From the top of the highest letter to the bottom of the lowest. Unlike the render bounds without shadows, rotation or clipping. */
+function letterHeight(node: TextNode): number {
+  let top = Infinity;
+  let bottom = -Infinity;
+  for (const { data } of node.fillGeometry) {
+    const numbers = data.match(/-?\d+(?:\.\d+)?(?:e-?\d+)?/g) || [];
+    for (let i = 1; i < numbers.length; i += 2) {
+      top = Math.min(top, +numbers[i]);
+      bottom = Math.max(bottom, +numbers[i]);
+    }
+  }
+  return Math.max(0, bottom - top);
+}
+
+/**
+ * Whether the box of a text is so narrow, under three font sizes, that its words come apart. Figma
+ * breaks them without a sign: the box grows along and nothing sticks out of it. The number of lines is
+ * not to be had, so this takes the fewest the letters can stand on: those on one line are at most 1.5
+ * font sizes high. An automatic line height is taken as 2 font sizes (it is 0.9 to 1.9 in 95% of the
+ * typefaces measured in Figma), or more where the box leaves that much room above and below. It is
+ * certain only with more lines than that; two letters in an unusual typeface can go unnoticed.
+ */
+export function comesApart(node: TextNode): boolean {
+  const words = wordsOf(node.characters);
+  if (words.longest < 2 || node.textAutoResize === "WIDTH_AND_HEIGHT") return false;
+  const parts = node.getStyledTextSegments(["fontSize", "lineHeight", "paragraphSpacing"]);
+  const size = Math.max(...parts.map((part) => part.fontSize));
+  // Room for the longest word, or for a few letters. Reading the outlines of a long text takes 0.1 s.
+  if (node.width > size * Math.min(3, words.longest * 0.75)) return false;
+  const apart = (node.characters.split("\n").length - 1) * Math.max(...parts.map((part) => part.paragraphSpacing));
+  const height = letterHeight(node) - apart;
+  const box = node.textAutoResize === "HEIGHT" ? node.height - apart : Infinity;
+  const oneLine = size * 1.5;
+  const automatic = Math.max(size * 2, box < Infinity ? box - height + oneLine : 0);
+  const lineHeight = Math.max(
+    1,
+    ...parts.map(({ lineHeight: own, fontSize }) => (own.unit === "PIXELS" ? own.value : own.unit === "PERCENT" ? (fontSize * own.value) / 100 : automatic)),
+  );
+  return Math.min(1 + (height - oneLine) / lineHeight, box / lineHeight) > words.lines;
+}
+
 /** The box of a layer; for a text that does not fit its box, the area its letters take up. */
 function boxOf(layer: Layer, drawn = false): Box | null {
   return (drawn && textOverflow(layer.node as TextNode) && (layer.node as any).absoluteRenderBounds) || layer.absoluteBoundingBox || null;
@@ -321,7 +377,15 @@ class Checker {
     }
     // Render bounds show glyphs past the box, except where a clipping frame
     // already hides them; overflow exactly at a clipping edge goes unnoticed.
-    if (text.textAutoResize === "NONE" && safe(() => (node as any).textTruncation) !== "ENDING") {
+    if (safe(() => comesApart(node))) {
+      this.add(
+        "error",
+        "text-overflow",
+        text,
+        `Its words come apart, with a few letters on each line: the box is only ${round(node.width)} px wide.`,
+        'Give it more room: a wider box, width "hug", or less beside it in the row. For text that is meant to run downwards, put a line break after each letter.',
+      );
+    } else if (text.textAutoResize === "NONE" && safe(() => (node as any).textTruncation) !== "ENDING") {
       const box = boxOf(text);
       if (box && textOverflow(node)) {
         this.add("error", "text-overflow", text, `Text does not fit its fixed ${round(box.width)}×${round(box.height)} box.`, 'Set height to "hug" (auto height) or make the box larger.');
