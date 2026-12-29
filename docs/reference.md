@@ -259,7 +259,7 @@ JavaScript cannot be stopped from outside, but waiting code can only wake up thr
 
 ## Common problems
 
-- **The plugin stays at "Waiting for MCP server…"**: the agent is not running, or Windows cannot reach `localhost:3055` in WSL. For the second case, set `networkingMode=mirrored` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`.
+- **The plugin window stays at "Belum ada agent yang tersambung"** (no agent connected yet): the agent is not running, or Windows cannot reach `localhost:3055` in WSL. For the second case, set `networkingMode=mirrored` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`.
 - **`export_node` or `screenshot` fails because the window is hidden**: Figma stops rendering while its window is minimized or fully covered. Put Figma beside the terminal. Other tools keep working in the background, except switching pages (`figma.setCurrentPageAsync`), which waits until the window is visible again.
 - **"the Figma plugin is version X but this MCP server is Y"**: follow [After an update](#after-an-update).
 - **A `teamlibrary` permission error**: the plugin still uses an old manifest. Copy `manifest.json` again, or import the manifest again, then restart the plugin.

@@ -29,6 +29,7 @@
 - **It works in your file.** The agent builds auto-layout frames, text, components and variables that you can edit like your own.
 - **It uses your design system.** Colors, spacing, text styles and components are bound by name, and new tokens can have Light and Dark values.
 - **It checks its own work.** `check_design` finds clipped text, low contrast, small touch targets, colors and spacing that bypass your tokens, and the small faults that make a screen look generic, such as rows just off the line or corners that do not fit. `preview_design` tries other widths, Dark mode and longer text on a temporary copy.
+- **Several agents can share a file.** Up to ten sessions, such as Claude Code and Codex, connect at once. Their edits take turns, and each agent has its own tab in the plugin window and its own cursor on the canvas.
 - **Inspect interrupted edits.** The bridge groups edits for undo where possible. A failed call can leave partial changes.
 - **It ends in code.** Tokens become CSS, a Tailwind v4 theme or JSON, and layers become SVG, PNG, JPG or PDF files in your project.
 - **It brings design knowledge.** Six built-in skills cover what to design, how to build it in Figma, polishing a finished screen, design systems, accessibility and UX writing.
@@ -146,14 +147,14 @@ The [reference](docs/reference.md#safety) covers the edge cases.
 
 - Figma desktop has to be open with the plugin running. There is no headless mode.
 - The agent works in open files only. Comments, version history and project lists exist only in Figma's REST API.
-- One agent session at a time, because the bridge uses one port.
+- Up to ten agent sessions at a time, one per port. Their edits take turns, so give each agent its own screens. [More about several agents](docs/reference.md#several-agents-at-once).
 - Screenshots need the Figma window to be visible. The other tools keep working in the background, except switching pages.
 
 ## Troubleshooting
 
 | You see | Do |
 | --- | --- |
-| The plugin keeps saying **Waiting for MCP server…** | Start your agent. On WSL, Windows may not reach `localhost:3055`: see [common problems](docs/reference.md#common-problems) |
+| The plugin window keeps saying **Belum ada agent yang tersambung** (no agent connected yet) | Start your agent. On WSL, Windows may not reach `localhost:3055`: see [common problems](docs/reference.md#common-problems) |
 | **Ports 3055 to 3064 are all in use** | Ten agent sessions run this server. Close one of them |
 | A second agent says the plugin is not connected | Close the plugin window and run it again; an older one knows only port 3055 |
 | **The plugin is version X but this MCP server is Y** | [Update both](docs/reference.md#after-an-update) |

@@ -281,7 +281,7 @@ JavaScript tidak bisa dihentikan dari luar, tapi kode yang menunggu hanya bisa b
 
 ## Masalah umum
 
-- **Plugin terus "Waiting for MCP server…"**: agent belum berjalan, atau Windows tidak bisa menjangkau `localhost:3055` di WSL. Untuk kasus kedua, aktifkan `networkingMode=mirrored` di `%UserProfile%\.wslconfig` lalu `wsl --shutdown`.
+- **Jendela plugin terus menampilkan "Belum ada agent yang tersambung"**: agent belum berjalan, atau Windows tidak bisa menjangkau `localhost:3055` di WSL. Untuk kasus kedua, aktifkan `networkingMode=mirrored` di `%UserProfile%\.wslconfig` lalu `wsl --shutdown`.
 - **`export_node` atau `screenshot` gagal karena jendela tersembunyi**: Figma berhenti me-render saat jendelanya diminimize atau tertutup penuh oleh jendela lain. Taruh Figma berdampingan dengan terminal. Tool lain tetap jalan di latar belakang, kecuali pindah halaman (`figma.setCurrentPageAsync`), yang menunggu sampai jendela terlihat lagi.
 - **"the Figma plugin is version X but this MCP server is Y"**: ikuti langkah [Setelah update](#setelah-update).
 - **Error izin `teamlibrary`**: plugin masih memakai manifest lama. Salin ulang `manifest.json` (atau import ulang manifest), lalu jalankan ulang plugin.

@@ -29,6 +29,7 @@
 - **Bekerja di file Anda.** Agent membuat frame auto layout, teks, komponen, dan variable yang bisa Anda edit seperti buatan sendiri.
 - **Memakai design system Anda.** Warna, jarak, text style, dan komponen dihubungkan lewat nama, dan token baru bisa punya nilai Light dan Dark.
 - **Memeriksa hasilnya sendiri.** `check_design` menemukan teks terpotong, kontras rendah, target sentuh kecil, warna dan jarak di luar token, serta cacat kecil yang membuat layar terlihat generik, seperti baris yang sedikit meleset atau sudut yang tidak pas. `preview_design` mencoba lebar lain, mode Dark, dan teks lebih panjang di salinan sementara.
+- **Beberapa agent bisa berbagi satu file.** Sampai sepuluh sesi, misalnya Claude Code dan Codex, bisa tersambung sekaligus. Editnya bergiliran, dan tiap agent punya tab sendiri di jendela plugin serta kursor sendiri di kanvas.
 - **Periksa edit yang terputus.** Bridge mengelompokkan edit untuk undo bila memungkinkan. Perubahan sebagian bisa tertinggal jika operasi gagal.
 - **Berujung ke kode.** Token menjadi CSS, tema Tailwind v4, atau JSON; layer menjadi file SVG, PNG, JPG, atau PDF di project Anda.
 - **Membawa pengetahuan desain.** Enam skill bawaan mencakup apa yang didesain, cara membangunnya di Figma, merapikan layar yang sudah jadi, design system, aksesibilitas, dan teks antarmuka.
@@ -146,14 +147,14 @@ Kasus khususnya ada di [referensi](docs/reference.id.md#keamanan).
 
 - Figma desktop harus terbuka dan plugin harus berjalan. Tidak ada mode headless.
 - Agent hanya bekerja di file yang terbuka. Komentar, version history, dan daftar project hanya ada di REST API Figma.
-- Satu sesi agent pada satu waktu, karena bridge memakai satu port.
+- Paling banyak sepuluh sesi agent sekaligus, satu per port. Editnya bergiliran, jadi beri tiap agent layarnya sendiri. [Selengkapnya tentang beberapa agent](docs/reference.id.md#beberapa-agent-sekaligus).
 - Screenshot butuh jendela Figma yang terlihat. Tool lain tetap jalan di latar belakang, kecuali pindah halaman.
 
 ## Kalau ada masalah
 
 | Yang terlihat | Yang dilakukan |
 | --- | --- |
-| Plugin terus **Waiting for MCP server…** | Jalankan agent. Di WSL, Windows mungkin tidak bisa menjangkau `localhost:3055`: lihat [masalah umum](docs/reference.id.md#masalah-umum) |
+| Jendela plugin terus menampilkan **Belum ada agent yang tersambung** | Jalankan agent. Di WSL, Windows mungkin tidak bisa menjangkau `localhost:3055`: lihat [masalah umum](docs/reference.id.md#masalah-umum) |
 | **Ports 3055 to 3064 are all in use** | Sepuluh sesi agent sedang menjalankan server ini. Tutup salah satunya |
 | Agent kedua bilang plugin tidak tersambung | Tutup jendela plugin lalu jalankan lagi; versi lama hanya mengenal port 3055 |
 | **The plugin is version X but this MCP server is Y** | [Perbarui keduanya](docs/reference.id.md#setelah-update) |
