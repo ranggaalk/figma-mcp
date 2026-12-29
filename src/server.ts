@@ -10,7 +10,8 @@ import { compileSnippet } from "./compile.js";
 import { oneOf, readInputFile, readJsonFile } from "./files.js";
 import { readImageFile } from "./images.js";
 import { loadSkills, skillFile, skillText } from "./skills.js";
-import { BUILD_TIMEOUT_MS, DEFAULT_PORT, PLUGIN_TIMEOUT_MARGIN_MS, PLUGIN_VERSION, type ExportResult } from "./protocol.js";
+import { agentInfo } from "./agent.js";
+import { BUILD_TIMEOUT_MS, DEFAULT_PORT, LAST_PORT, PLUGIN_TIMEOUT_MARGIN_MS, PLUGIN_VERSION, type ExportResult } from "./protocol.js";
 import { resolveSpecIcons } from "./icons.js";
 import { nodeSpecSchema, updatePropsSchema } from "./spec-schema.js";
 import {
@@ -30,10 +31,21 @@ import { registerHandoffTools } from "./tools/handoff.js";
 import { registerSessionTools } from "./tools/session.js";
 import { registerSystemTools } from "./tools/system.js";
 
-const PORT = Number(process.env.FIGMA_BRIDGE_PORT ?? DEFAULT_PORT);
+/** One port, or a range such as "3055-3064". */
+function portRange(setting: string | undefined): [number, number] {
+  if (setting === undefined || !setting.trim()) return [DEFAULT_PORT, LAST_PORT];
+  const [, first, last = first] = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(setting) ?? [];
+  const range: [number, number] = [Number(first), Number(last)];
+  if (!first || range[0] < 1 || range[1] > 65535 || range[0] > range[1]) {
+    throw new Error(`FIGMA_BRIDGE_PORT must be a port or a range such as "${DEFAULT_PORT}-${LAST_PORT}". Got "${setting}".`);
+  }
+  return range;
+}
+
+const [FIRST_PORT, END_PORT] = portRange(process.env.FIGMA_BRIDGE_PORT);
 const HOST = process.env.FIGMA_BRIDGE_HOST ?? "127.0.0.1";
 
-const bridge = new FigmaBridge(PORT, HOST);
+const bridge = new FigmaBridge(FIRST_PORT, HOST, END_PORT);
 const guarded = guardWith(bridge);
 
 /** Reads a build_design spec from a .json file and checks its shape like an inline spec. */
@@ -63,7 +75,7 @@ const server = new McpServer(
       "From design to code: get_code_context for structure, CSS and token names, export_tokens and export_assets to write files into the project.",
       "The user edits the file too: get_changes tells what changed since you last looked. With several files open, select_file chooses which one gets the commands.",
       "Before changing a design you did not just create, call save_checkpoint, so the user can restore it from the version history.",
-      "Avoid simultaneous edits. Failed calls can leave changes. A single undo attempt can also affect concurrent edits. After interruption, match the Command ID in the error or get_status.bridge.recentInterruptions with recentCancellations. Check writeLock and inspect the document before retrying. An edit can commit before its screenshot finishes.",
+      "Avoid simultaneous edits; with otherAgents in get_status, use node ids. Failed calls can leave changes. A single undo attempt can also affect concurrent edits. After interruption, match the Command ID in the error or get_status.bridge.recentInterruptions with recentCancellations. Check writeLock and inspect the document before retrying. An edit can commit before its screenshot finishes.",
       "Large inputs can stay on disk: build_design takes specPath (a .json file) instead of spec, and execute_code takes codePath (a .js/.ts file) instead of code, plus dataPath (a .json file, in scope as `data`).",
       "Other skills: design-system before creating tokens or components, accessibility for interactive screens and reviews, ux-writing for interface text.",
       'The link to Figma is a local plugin, not the REST API. If a tool reports that it is not connected, ask the user to run Plugins → Development → "Figma MCP Bridge" in Figma desktop.',
@@ -84,7 +96,7 @@ server.registerTool(
   {
     title: "Figma connection status",
     description:
-      "Check the active Figma file, page and selection, recent cancellations by command id and any edit lock waiting for Figma setters. Call this first.",
+      "Check the active Figma file, page and selection, recent cancellations by command id, any edit lock waiting for Figma setters, and the other agents connected to this file. Their edits and yours take turns, so keep to your own frames. Call this first.",
     annotations: { readOnlyHint: true },
   },
   () =>
@@ -738,6 +750,7 @@ if (skills.length > 0) {
 }
 
 bridge.start();
+server.server.oninitialized = () => bridge.identify(agentInfo(server.server.getClientVersion(), process.cwd()));
 // Without a handler the SDK drops malformed messages and stdin errors silently.
 server.server.onerror = (error) => console.error("[figma-bridge] MCP:", error.message.slice(0, 300));
 const input = targetedInput(bridge, (id, bytes) => {

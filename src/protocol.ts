@@ -10,7 +10,21 @@ export const PLUGIN_VERSION = "0.5.0";
 export const PROTOCOL_VERSION = 5;
 export const UPDATE_BOTH = "Safe cancellation is unavailable. Update the MCP server and Figma plugin together and restart both before editing.";
 
+/**
+ * Every agent session runs its own server, and each server takes the first free
+ * port of this range. The plugin looks at all of them, so that several agents
+ * can work in one file. Keep it in step with PORTS in plugin/ui.html and
+ * devAllowedDomains in plugin/manifest.json.
+ */
 export const DEFAULT_PORT = 3055;
+export const LAST_PORT = 3064;
+
+/** Who is behind a port: the MCP client, and the folder it works in. */
+export interface AgentInfo {
+  name: string;
+  version?: string;
+  folder?: string;
+}
 
 /** Sent by the plugin right after it connects, and again when the page changes. */
 export interface PluginHello {
@@ -206,6 +220,16 @@ export interface CommandMessage {
   overlaps?: string[];
   command: string;
   params: unknown;
+  /** Added by ui.html, whatever the server sent: the port the command came in through. */
+  client?: string;
+}
+
+/** Tells the plugin window whose server this is. An older plugin ignores it. */
+export interface AgentMessage {
+  type: "agent";
+  /** One per server run. Tells an agent that reconnects from the next one on the same port. */
+  session: string;
+  agent: AgentInfo;
 }
 
 export interface CancelMessage {

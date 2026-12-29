@@ -4,7 +4,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import {
   isSafeRead, PLUGIN_TIMEOUT_MARGIN_MS, PLUGIN_VERSION, PROTOCOL_VERSION, UPDATE_BOTH,
-  type CancelMessage, type CommandMessage, type CommandName, type CommandParams, type PluginHello, type ReadCommand, type StartMessage,
+  type AgentInfo, type AgentMessage, type CancelMessage, type CommandMessage, type CommandName, type CommandParams, type PluginHello, type ReadCommand, type StartMessage,
 } from "./protocol.js";
 
 const helloSchema = z.object({
@@ -107,11 +107,35 @@ export class FigmaBridge {
   private heartbeatTimer: NodeJS.Timeout | undefined;
   private stopListening: (() => void) | undefined;
   private stopped = false;
+  private agent: AgentInfo | undefined;
+  private readonly session = randomUUID();
+  private listeningPort: number;
 
+  /** With a last port, the server takes the first free port from `firstPort` up to that one. */
   constructor(
-    readonly port: number,
+    private readonly firstPort: number,
     readonly host: string,
-  ) {}
+    private readonly lastPort = firstPort,
+  ) {
+    this.listeningPort = firstPort;
+  }
+
+  /** The port this server has, or the first one it will try. */
+  get port(): number {
+    return this.listeningPort;
+  }
+
+  /** Names the agent in the plugin window. Known once the MCP client has introduced itself. */
+  identify(agent: AgentInfo): void {
+    this.agent = agent;
+    for (const connection of this.connections) if (connection.hello) this.introduce(connection.socket);
+  }
+
+  private introduce(socket: WebSocket): void {
+    if (!this.agent || socket.readyState !== WebSocket.OPEN) return;
+    const message: AgentMessage = { type: "agent", session: this.session, agent: this.agent };
+    socket.send(JSON.stringify(message));
+  }
 
   start(): void {
     this.listen();
@@ -126,10 +150,10 @@ export class FigmaBridge {
     for (const { socket } of this.connections) socket.close(1001, "The MCP server stopped");
   }
 
-  private listen(): void {
+  private listen(port = this.firstPort): void {
     if (this.stopped) return;
     const wss = new WebSocketServer({
-      port: this.port,
+      port,
       host: this.host,
       maxPayload: 256 * 1024 * 1024,
       verifyClient: ({ origin }: { origin: string }) => {
@@ -142,19 +166,23 @@ export class FigmaBridge {
 
     wss.on("listening", () => {
       this.wss = wss;
+      this.listeningPort = port;
       this.listenError = undefined;
       log(`waiting for the Figma plugin on ws://${this.host}:${this.port}`);
     });
 
     wss.on("error", (err: NodeJS.ErrnoException) => {
-      this.listenError =
-        err.code === "EADDRINUSE"
-          ? `Port ${this.port} is already in use, most likely by another running copy of this MCP server (another agent session). Close the other session, or set FIGMA_BRIDGE_PORT.`
-          : `WebSocket server error: ${err.message}`;
-      log(this.listenError);
       if (this.wss === wss) this.wss = undefined;
       wss.close();
-      // Keep retrying so this instance takes over once the port frees up.
+      // Another agent session has this port. The plugin looks at the next ones too.
+      if (err.code === "EADDRINUSE" && port < this.lastPort) return this.listen(port + 1);
+      this.listenError =
+        err.code !== "EADDRINUSE" ? `WebSocket server error: ${err.message}`
+          : this.lastPort > this.firstPort
+            ? `Ports ${this.firstPort} to ${this.lastPort} are all in use, most likely by other running copies of this MCP server (other agent sessions). Close one of them.`
+            : `Port ${port} is already in use, most likely by another running copy of this MCP server (another agent session). Close the other session, or set FIGMA_BRIDGE_PORT.`;
+      log(this.listenError);
+      // Keep retrying so this instance takes over once a port frees up.
       setTimeout(() => this.listen(), LISTEN_RETRY_MS).unref();
     });
 
@@ -183,6 +211,7 @@ export class FigmaBridge {
         if (!parsed.success) return;
         const hello = parsed.data;
         if (connection.hello && connection.hello.sessionId !== hello.sessionId) return;
+        if (!connection.hello) this.introduce(socket);
         connection.hello = hello;
         if (this.selected && this.active === connection) this.selected.fileName = hello.fileName;
         if (hello.pluginVersion !== PLUGIN_VERSION) {
@@ -339,7 +368,10 @@ export class FigmaBridge {
     }
     return (
       "The Figma plugin is not connected. Ask the user to open the design file in the Figma desktop app " +
-      'and run Plugins → Development → "Figma MCP Bridge". The plugin window must stay open while you work.'
+      'and run Plugins → Development → "Figma MCP Bridge". The plugin window must stay open while you work.' +
+      // The one thing that looks right to the user and still cannot work.
+      (this.port === this.firstPort ? "" : ` Other agent sessions use the ports from ${this.firstPort}, so this server listens on ${this.port}. ` +
+        "If the plugin window is open but does not list this port, it runs an older version that knows only one port: it must be closed and run again.")
     );
   }
 

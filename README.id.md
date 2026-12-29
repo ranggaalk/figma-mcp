@@ -92,11 +92,11 @@ Untuk Windows dan WSL, atau kalau perintahnya tidak ditemukan, lihat [rincian se
 ```mermaid
 flowchart LR
     A["Agent AI"] <-->|"MCP lewat stdio"| B["figma-mcp-bridge"]
-    B <-->|"WebSocket<br/>localhost:3055"| C["Plugin Figma"]
+    B <-->|"WebSocket<br/>localhost:3055–3064"| C["Plugin Figma"]
     C <-->|"Plugin API"| D["File yang terbuka"]
 ```
 
-Server hanya mendengarkan di `127.0.0.1`, dan manifest plugin tidak mengizinkan alamat selain `localhost:3055`. Isi file yang dibaca agent dikirim ke penyedia AI yang Anda pakai, sama seperti tool lain.
+Server hanya mendengarkan di `127.0.0.1`, dan manifest plugin tidak mengizinkan alamat selain `localhost`, port 3055 sampai 3064. Isi file yang dibaca agent dikirim ke penyedia AI yang Anda pakai, sama seperti tool lain.
 
 Satu spec JSON menggambarkan satu pohon layer. Bridge memeriksa seluruhnya sebelum membuat apa pun, memuat font, dan menerapkan aturan ukuran Figma dengan urutan yang benar:
 
@@ -154,7 +154,8 @@ Kasus khususnya ada di [referensi](docs/reference.id.md#keamanan).
 | Yang terlihat | Yang dilakukan |
 | --- | --- |
 | Plugin terus **Waiting for MCP server…** | Jalankan agent. Di WSL, Windows mungkin tidak bisa menjangkau `localhost:3055`: lihat [masalah umum](docs/reference.id.md#masalah-umum) |
-| **Port 3055 is already in use** | Ada sesi agent lain yang menjalankan server ini. Tutup salah satunya |
+| **Ports 3055 to 3064 are all in use** | Sepuluh sesi agent sedang menjalankan server ini. Tutup salah satunya |
+| Agent kedua bilang plugin tidak tersambung | Tutup jendela plugin lalu jalankan lagi; versi lama hanya mengenal port 3055 |
 | **The plugin is version X but this MCP server is Y** | [Perbarui keduanya](docs/reference.id.md#setelah-update) |
 | Screenshot gagal karena jendela tersembunyi | Taruh Figma di samping terminal; Figma tidak me-render saat diminimize atau tertutup penuh |
 

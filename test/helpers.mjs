@@ -41,14 +41,15 @@ export function imageOf(result) {
   return result.content.find((c) => c.type === "image");
 }
 
-export async function startServer({ port, env = {} }) {
+export async function startServer({ port, env = {}, clientInfo = { name: "test", version: "0" }, cwd }) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [ROOT + "dist/server.js"],
     env: { ...process.env, FIGMA_BRIDGE_PORT: String(port), ...env },
     stderr: "pipe",
+    ...(cwd ? { cwd } : {}),
   });
-  const client = new Client({ name: "test", version: "0" });
+  const client = new Client(clientInfo);
   await client.connect(transport);
   return {
     client,
@@ -145,6 +146,79 @@ async function attachSocket(port, figma, origin, helloVersion) {
     };
   }
   throw new Error(`Could not connect to the bridge on port ${port}`);
+}
+
+/** Just enough of a page for ui.html. */
+function fakeElement() {
+  const classes = new Set();
+  const element = {
+    className: "", textContent: "", children: [],
+    classList: { toggle: (name, on) => { classes[on ? "add" : "delete"](name); }, contains: (name) => classes.has(name) },
+    append(...items) { for (const item of items) { item.parent = element; element.children.push(item); } },
+    prepend(item) { item.parent = element; element.children.unshift(item); },
+    replaceChildren(...items) { element.children = []; element.append(...items); },
+    remove() { element.parent.children = element.parent.children.filter((other) => other !== element); },
+    get lastChild() { return element.children.at(-1); },
+    /** The text of its parts, one string per part. */
+    get parts() { return element.children.map((child) => child.textContent); },
+  };
+  return element;
+}
+
+/**
+ * The whole plugin: plugin/code.js against a mocked `figma`, and the script of
+ * plugin/ui.html with real sockets, looking at `ports` instead of its own.
+ */
+export function openPlugin({ ports, figma = createMockFigma() }) {
+  const html = readFileSync(ROOT + "plugin/ui.html", "utf8");
+  const [, script] = html.match(/<script>([\s\S]+?)<\/script>/);
+  const source = script.replace(/const PORTS = \[.*\];/, `const PORTS = ${JSON.stringify(ports)};`).replace("RETRY_MS = 2000", "RETRY_MS = 100");
+  assert.ok(source.includes(JSON.stringify(ports)) && source.includes("RETRY_MS = 100"));
+  const sockets = new Map();
+  let open = true;
+  class IframeSocket {
+    static OPEN = WebSocket.OPEN;
+    constructor(url) {
+      const port = Number(new URL(url).port);
+      this.ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Origin: "null" } });
+      this.ws.on("open", () => { sockets.set(port, this.ws); this.onopen?.(); });
+      this.ws.on("message", (data) => this.onmessage?.({ data: data.toString() }));
+      this.ws.on("close", () => { if (open) this.onclose?.(); });
+      this.ws.on("error", () => {});
+    }
+    get readyState() { return this.ws.readyState; }
+    send(data) { this.ws.send(data); }
+  }
+  const byId = {};
+  const document = { hidden: false, addEventListener() {}, createElement: fakeElement, getElementById: (id) => (byId[id] ??= fakeElement()) };
+  const window = {};
+  const code = readFileSync(ROOT + "plugin/code.js", "utf8");
+  new Function("figma", "__html__", code)(figma, "");
+  figma.ui.postMessage = (pluginMessage) => { if (open) window.onmessage({ data: { pluginMessage } }); };
+  // Messages between an iframe and the main thread arrive later, never within the call.
+  const parent = { postMessage: ({ pluginMessage }) => setTimeout(() => { if (open) figma.ui.onmessage(pluginMessage); }, 0) };
+  new Function("window", "document", "parent", "WebSocket", source)(window, document, parent, IframeSocket);
+  return {
+    figma,
+    label: () => byId.label.textContent,
+    /** One line per agent: name, what it does or its folder, port. */
+    agents: () => byId.agents.children.map((item) => item.parts),
+    log: () => byId.log.children.map((item) => item.parts[0]),
+    dropConnection: (port) => sockets.get(port).terminate(),
+    close: () => {
+      open = false;
+      for (const ws of sockets.values()) ws.terminate();
+    },
+  };
+}
+
+/** Waits until `check` returns something true, and returns that. */
+export async function until(check, what = "the condition", ms = 5000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(10)) {
+    const value = await check();
+    if (value) return value;
+  }
+  throw new Error(`Waited ${ms} ms for ${what}`);
 }
 
 /** A valid, all-black RGB PNG of the given size. */

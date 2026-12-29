@@ -29,7 +29,7 @@ Update the server and plugin together. Compare `protocolVersion` in `get_status`
 | | `get_document_info` | Pages, and the top-level nodes of the current page |
 | | `get_selection` / `get_node` | Details of the selected nodes, or of one node by id |
 | | `find_nodes` | Find layers by name, text or type, in a node, this page or all pages; `fullText` returns whole texts |
-| | `get_changes` | What you or a teammate changed since the agent last looked |
+| | `get_changes` | What you, a teammate or another agent changed since the agent last looked |
 | Design system | `get_styles` | Local styles (color, text, effect) and variables; optionally team library variables and styles from the catalog |
 | | `define_tokens` | Create or update variables (with Light/Dark modes) and styles from one spec |
 | | `get_components` | Components and component sets with their properties and variants, library components already in use, and the library catalog |
@@ -263,8 +263,21 @@ JavaScript cannot be stopped from outside, but waiting code can only wake up thr
 - **`export_node` or `screenshot` fails because the window is hidden**: Figma stops rendering while its window is minimized or fully covered. Put Figma beside the terminal. Other tools keep working in the background, except switching pages (`figma.setCurrentPageAsync`), which waits until the window is visible again.
 - **"the Figma plugin is version X but this MCP server is Y"**: follow [After an update](#after-an-update).
 - **A `teamlibrary` permission error**: the plugin still uses an old manifest. Copy `manifest.json` again, or import the manifest again, then restart the plugin.
-- **"Port 3055 is already in use"**: another agent session runs this server. Close one of them. When a session ends, its server finishes the edits it was given, frees the port and exits. Servers started before this was added keep the port until their process is stopped.
-- **Changing the port**: change it in three places: the variable `FIGMA_BRIDGE_PORT`, `WS_URL` in `plugin/ui.html`, and `devAllowedDomains` in `plugin/manifest.json`.
+- **"Ports 3055 to 3064 are all in use"**: ten agent sessions run this server. Close one of them. When a session ends, its server finishes the edits it was given, frees the port and exits. Servers started before this was added keep the port until their process is stopped.
+- **A second agent says the plugin is not connected**: the plugin window was opened by an older version, which knows only port 3055. Close it and run the plugin again.
+- **Changing the ports**: change them in three places: the variable `FIGMA_BRIDGE_PORT` (a port, or a range such as `3055-3064`), `PORTS` in `plugin/ui.html`, and `devAllowedDomains` in `plugin/manifest.json`.
+
+## Several agents at once
+
+Every agent session runs its own server, on the first free port from 3055 to 3064. The plugin window connects to all of them and lists each agent with its folder and port. Open sessions that do nothing are listed too. A new one shows up within a few seconds.
+
+- **Edits take turns.** Figma has one undo history and one plugin thread, so the plugin runs one edit at a time, in the order they arrive. Reads go on meanwhile. Waiting counts towards an edit's time limit; the error then names the agent it waited for.
+- **`get_status`** lists the other agents under `otherAgents`, and only the caller's own cancellations.
+- **`get_changes`** keeps a list per agent. What the user did is news for every agent. What the other agents did is listed separately, under `byOtherAgents`.
+- **The user's view stays put.** While another connected agent has edited in the last minute, a finished build is not selected or scrolled to.
+- **Commands that name no layer** are refused if another agent may have moved the selection or page in the last minute, unseen by the caller. Calling `get_status` or `get_selection` first settles it.
+
+Nothing stops two agents from changing the same layer one after the other. Give each its own screens. When an edit fails, its undo can also reach edits made since by you, as before; the edits of other agents are separate undo steps.
 
 ## Development
 

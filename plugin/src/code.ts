@@ -9,8 +9,9 @@ import {
 import { scriptEffects } from "../../src/script-effects";
 import { auditDesignSystem } from "./audit";
 import { buildDesign, describeCreated, updateNodes } from "./builder";
-import { getChanges, watchPage } from "./changes";
+import { getChanges, trackAgents, watchPage } from "./changes";
 import { checkDesign, quickCheck } from "./checks";
+import { connectedClients, editSent, otherAgents, othersBusy, setClients } from "./clients";
 import { getCodeContext } from "./code-context";
 import { createComponentSet } from "./components";
 import { applyCopy, readCopy } from "./copy";
@@ -31,7 +32,7 @@ import { showInFigma } from "./show";
 import { defineTokens, getTokens } from "./tokens";
 import { replaceUsages, findUsages } from "./usages";
 import { clampDepth, errorMessage, requireNode, type Json } from "./util";
-import { callerView, editReceived, selectBuilt, viewRevision } from "./view";
+import { callerView, commandReceived, editReceived, selectBuilt, unseenEdits, viewRevision } from "./view";
 
 figma.showUI(__html__, { width: 300, height: 240, themeColors: true });
 
@@ -71,6 +72,9 @@ figma.ui.onmessage = async (msg: any) => {
   if (msg.type === "ws-open") {
     startPermits = msg.startPermits === true;
     sendHello();
+  } else if (msg.type === "agents") {
+    setClients(msg.agents);
+    trackAgents(connectedClients());
   } else if (msg.type === "visibility") setWindowHidden(msg.hidden === true);
   else if (msg.type === "cancel" && typeof msg.id === "string") cancelMutation(msg.id);
   else if (msg.type === "start" && typeof msg.id === "string") permitStart(msg.id, msg.budgetMs);
@@ -96,11 +100,12 @@ const handlers: Handlers = {
     protocolVersion: PROTOCOL_VERSION,
     // Older servers cannot detect a protocol mismatch from the plugin hello.
     ...(supportsCancellation(message) ? {} : { warning: startPermits ? UPDATE_BOTH : UPDATE_BOTH + " Include the matching plugin ui.html." }),
-    ...cancellationStatus(),
+    ...cancellationStatus(message.client),
     // export_node only works while this is true.
     figmaWindowVisible: !isWindowHidden(),
     currentPage: { id: figma.currentPage.id, name: figma.currentPage.name },
     selection: figma.currentPage.selection.map(summarize),
+    ...(otherAgents(message.client).length ? { otherAgents: otherAgents(message.client) } : {}),
   }),
 
   get_document_info: async () => {
@@ -136,7 +141,7 @@ const handlers: Handlers = {
   read_copy: readCopy,
   get_code_context: getCodeContext,
   export_asset: exportAsset,
-  get_changes: getChanges,
+  get_changes: (params, message) => getChanges(params, message.client),
   // Moves the user's view and selection, not the document, so there is nothing to undo.
   show_in_figma: (params, message) => runMutation(message, () => showInFigma(params), undefined, { viewOnly: true }),
 
@@ -164,7 +169,7 @@ const handlers: Handlers = {
     const view = viewRevision();
     const built = await runMutation(message, async (begin) => {
       const result = await buildDesign({ ...params, parentId }, begin);
-      if (selectBuilt(result.root, view)) figma.viewport.scrollAndZoomIntoView([result.root]);
+      if (!othersBusy(message.client) && selectBuilt(result.root, view)) figma.viewport.scrollAndZoomIntoView([result.root]);
       return result;
     }, BUILD_TIMEOUT_MS);
     const out: Json = { root: summarize(built.root), ...describeCreated(built) };
@@ -271,6 +276,7 @@ async function saveCheckpoint(params: CommandParams["save_checkpoint"]): Promise
 }
 
 async function handleCommand(msg: CommandMessage): Promise<void> {
+  const answered = commandReceived(msg.id, msg.client);
   try {
     if (!Object.prototype.hasOwnProperty.call(handlers, msg.command)) {
       throw new Error(`Unknown command: ${msg.command}`);
@@ -279,7 +285,12 @@ async function handleCommand(msg: CommandMessage): Promise<void> {
     if (!supportsCancellation(msg) && !isSafeRead(msg.command, msg.params)) {
       throw new Error(UPDATE_BOTH);
     }
-    if (!isSafeRead(msg.command, msg.params)) editReceived(msg.id, msg.command);
+    if (!isSafeRead(msg.command, msg.params)) {
+      const unseen = unseenEdits(msg.client);
+      if (unseen.length) msg = { ...msg, overlaps: [...(msg.overlaps ?? []), ...unseen] };
+      editReceived(msg.id, msg.command, msg.client);
+      editSent(msg.client);
+    }
     const handler = handlers[msg.command as CommandName] as (params: unknown, message: CommandMessage) => Promise<unknown>;
     const result = await handler(msg.params || {}, msg);
     toServer({ id: msg.id, ok: true, result });
@@ -287,6 +298,7 @@ async function handleCommand(msg: CommandMessage): Promise<void> {
     toServer({ id: msg.id, ok: false, error: errorMessage(err) });
   } finally {
     commandFinished(msg.id);
+    answered();
   }
 }
 

@@ -13,12 +13,21 @@ let turnPage: string | undefined;
 // could have seen, whatever those edits did and however a script reads it.
 interface Edit {
   command: string;
+  client?: string;
+  /** When its command was answered, on the clock below and in real time. */
+  ended?: number;
+  endedAt?: number;
   /** Set when the edit starts. Without it, the edit never touched anything. */
   start?: { order: number; view: string; page: string; revision: number };
 }
 const edits = new Map<string, Edit>();
 const MAX_EDITS = 256;
+/** After this, what Figma shows is what the user wants, whoever left it that way. */
+const UNSEEN_MS = 60000;
 let starts = 0;
+/** Counts commands received and edits answered. Agents know the file as of their last answered command. */
+let clock = 0;
+const known = new Map<string | undefined, number>();
 
 // Selections a build made on its own account. Nobody asked for those, so they
 // can be taken back for a script, or looked past for another command, that was
@@ -44,9 +53,31 @@ export function viewRevision(): number {
 }
 
 /** Called for every edit on receipt, in the order the server sent them. */
-export function editReceived(id: string, command: string): void {
-  edits.set(id, { command });
+export function editReceived(id: string, command: string, client?: string): void {
+  edits.set(id, { command, client });
   if (edits.size > MAX_EDITS) edits.delete(edits.keys().next().value!);
+}
+
+/** Notes that `client` sent a command. Call the result once that command is answered. */
+export function commandReceived(id: string, client: string | undefined): () => void {
+  const received = ++clock;
+  if (!known.has(client)) known.set(client, received);
+  return () => {
+    known.set(client, Math.max(known.get(client)!, received));
+    const edit = edits.get(id);
+    if (!edit) return;
+    edit.ended = ++clock;
+    edit.endedAt = Date.now();
+  };
+}
+
+/** Recent edits by other agents that `client` cannot know of. A server only knows the edits it sent itself. */
+export function unseenEdits(client: string | undefined): string[] {
+  const seen = known.get(client) ?? clock;
+  const since = Date.now() - UNSEEN_MS;
+  return Array.from(edits)
+    .filter(([, edit]) => edit.client !== client && (edit.ended ?? Infinity) > seen && (edit.endedAt ?? Infinity) > since)
+    .map(([id]) => id);
 }
 
 export function editStarted(id: string): void {
@@ -90,9 +121,9 @@ function restoreSelection(start: Start): boolean {
 /** What the first of the overlapping edits started from, if any did. Refuses another page than that. */
 function firstOverlap(overlaps: string[], what: "script" | "command"): { start?: Start; refuse: (changed: string) => never } {
   viewRevision();
-  const known = overlaps.map((id) => edits.get(id));
-  const started = known.filter((edit) => edit?.start) as Required<Edit>[];
-  const lost = known.some((edit) => !edit);
+  const named = overlaps.map((id) => edits.get(id));
+  const started = named.filter((edit) => edit?.start) as Array<Edit & { start: Start }>;
+  const lost = named.some((edit) => !edit);
   const refuse = (changed: string): never => {
     const names = lost ? "edit" : started.map((edit) => edit.command).filter((name, i, all) => all.indexOf(name) === i).join(", ");
     throw new Error(`A concurrent ${names} may have changed the ${changed}. The ${what} did not start. Check get_status or use explicit node IDs.`);

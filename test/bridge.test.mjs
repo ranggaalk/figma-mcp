@@ -28,9 +28,9 @@ after(() => server.close());
 
 test("the UI relay cancels pending commands on disconnect and drops late replies", () => {
   const html = readFileSync(new URL("../plugin/ui.html", import.meta.url), "utf8");
-  const source = html.match(/<script>([\s\S]+?)<\/script>/)[1];
+  const source = html.match(/<script>([\s\S]+?)<\/script>/)[1].replace(/const PORTS = \[.*\];/, "const PORTS = [3055];");
   const window = {};
-  const element = () => ({ classList: { toggle() {} }, children: [], append() {}, prepend() {} });
+  const element = () => ({ classList: { toggle() {} }, children: [], append() {}, prepend() {}, replaceChildren() {} });
   const document = { getElementById: element, createElement: element, addEventListener() {} };
   const messages = [];
   const sent = [];
@@ -44,15 +44,18 @@ test("the UI relay cancels pending commands on disconnect and drops late replies
   const parent = { postMessage: ({ pluginMessage }) => messages.push(pluginMessage) };
   new Function("window", "document", "parent", "WebSocket", "setTimeout", source)(window, document, parent, MockSocket, (fn) => fn());
   socket.onopen();
-  assert.deepEqual(messages[0], { type: "ws-open", startPermits: true });
+  assert.deepEqual(messages.slice(0, 2), [{ type: "agents", agents: [{ client: "3055", name: "Agent" }] }, { type: "ws-open", startPermits: true }]);
   const original = socket;
   const command = { type: "command", id: "first", command: "execute_code", params: {} };
-  original.onmessage({ data: JSON.stringify(command) });
+  // The port comes from the relay. A server cannot name another.
+  original.onmessage({ data: JSON.stringify({ ...command, client: "3056" }) });
   const reply = (payload) => window.onmessage({ data: { pluginMessage: { type: "to-server", payload } } });
   reply({ type: "ready", id: "first" });
+  original.onmessage({ data: JSON.stringify({ type: "agents", agents: [] }) });
   original.onclose();
-  assert.deepEqual(messages.slice(-2), [command, { type: "cancel", id: "first" }]);
+  assert.deepEqual(messages.slice(-3), [{ ...command, client: "3055" }, { type: "cancel", id: "first" }, { type: "agents", agents: [] }]);
   assert.notEqual(socket, original);
+  socket.onopen();
   reply({ id: "first", ok: true, result: "late" });
   reply({ type: "hello" });
   assert.deepEqual(sent, [{ type: "ready", id: "first" }, { type: "hello" }]);
@@ -736,6 +739,8 @@ test("mixed protocols: a current server allows reads but sends no mutation to an
     await new Promise((resolve) => ws.on("open", resolve));
     ws.on("message", (data) => {
       const msg = JSON.parse(data.toString());
+      // An older plugin ignores the message that names the agent.
+      if (msg.type === "agent") return;
       received.push(msg.command);
       ws.send(JSON.stringify({ id: msg.id, ok: true, result: {} }));
     });

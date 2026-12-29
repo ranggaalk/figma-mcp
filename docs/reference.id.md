@@ -50,7 +50,7 @@ Perbarui server dan plugin bersama. Bandingkan `protocolVersion` di `get_status`
 | | `get_document_info` | Daftar halaman dan node tingkat atas di halaman aktif |
 | | `get_selection` / `get_node` | Detail node yang dipilih, atau satu node berdasarkan id |
 | | `find_nodes` | Cari layer berdasarkan nama, isi teks, atau tipe, di satu node, halaman ini, atau semua halaman; `fullText` untuk teks utuh |
-| | `get_changes` | Apa yang Anda (atau rekan) ubah sejak agent terakhir melihat |
+| | `get_changes` | Apa yang Anda, rekan, atau agent lain ubah sejak agent terakhir melihat |
 | Design system | `get_styles` | Style lokal (warna, teks, efek) dan variable; opsional variable library tim dan style dari katalog |
 | | `define_tokens` | Buat atau perbarui variable (dengan mode Light/Dark) dan style dari satu spec |
 | | `get_components` | Komponen dan component set beserta properti dan variant-nya, komponen library yang sudah dipakai, dan isi katalog library |
@@ -285,8 +285,21 @@ JavaScript tidak bisa dihentikan dari luar, tapi kode yang menunggu hanya bisa b
 - **`export_node` atau `screenshot` gagal karena jendela tersembunyi**: Figma berhenti me-render saat jendelanya diminimize atau tertutup penuh oleh jendela lain. Taruh Figma berdampingan dengan terminal. Tool lain tetap jalan di latar belakang, kecuali pindah halaman (`figma.setCurrentPageAsync`), yang menunggu sampai jendela terlihat lagi.
 - **"the Figma plugin is version X but this MCP server is Y"**: ikuti langkah [Setelah update](#setelah-update).
 - **Error izin `teamlibrary`**: plugin masih memakai manifest lama. Salin ulang `manifest.json` (atau import ulang manifest), lalu jalankan ulang plugin.
-- **"Port 3055 is already in use"**: ada sesi agent lain yang menjalankan server ini. Tutup salah satunya. Saat sebuah sesi berakhir, servernya menyelesaikan edit yang sudah diterima, melepas port, lalu berhenti. Server yang dimulai sebelum perilaku ini ditambahkan tetap memegang port sampai prosesnya dihentikan.
-- **Ganti port**: ubah di tiga tempat, yaitu env `FIGMA_BRIDGE_PORT`, `WS_URL` di `plugin/ui.html`, dan `devAllowedDomains` di `plugin/manifest.json`.
+- **"Ports 3055 to 3064 are all in use"**: sepuluh sesi agent sedang menjalankan server ini. Tutup salah satunya. Saat sebuah sesi berakhir, servernya menyelesaikan edit yang sudah diterima, melepas port, lalu berhenti. Server yang dimulai sebelum perilaku ini ditambahkan tetap memegang port sampai prosesnya dihentikan.
+- **Agent kedua bilang plugin tidak tersambung**: jendela plugin dibuka oleh versi lama yang hanya mengenal port 3055. Tutup, lalu jalankan lagi pluginnya.
+- **Ganti port**: ubah di tiga tempat, yaitu env `FIGMA_BRIDGE_PORT` (satu port, atau rentang seperti `3055-3064`), `PORTS` di `plugin/ui.html`, dan `devAllowedDomains` di `plugin/manifest.json`.
+
+## Beberapa agent sekaligus
+
+Setiap sesi agent menjalankan servernya sendiri, di port kosong pertama dari 3055 sampai 3064. Jendela plugin tersambung ke semuanya dan menampilkan tiap agent dengan folder dan portnya. Sesi yang terbuka tapi diam juga tampil. Sesi baru muncul dalam beberapa detik.
+
+- **Edit berjalan bergiliran.** Figma punya satu riwayat undo dan satu thread plugin, jadi plugin mengerjakan satu edit pada satu waktu, sesuai urutan datang. Pembacaan tetap jalan. Waktu tunggu ikut dihitung dalam batas waktu edit; pesan kesalahannya menyebut agent yang ditunggu.
+- **`get_status`** mencantumkan agent lain di `otherAgents`, dan hanya pembatalan milik agent yang bertanya.
+- **`get_changes`** menyimpan daftar per agent. Perubahan dari pengguna menjadi berita untuk semua agent. Perubahan dari agent lain dicantumkan terpisah di `byOtherAgents`.
+- **Tampilan pengguna tidak berpindah.** Selama agent lain yang masih tersambung mengedit dalam satu menit terakhir, hasil build tidak dipilih dan tidak digulir ke layar.
+- **Perintah tanpa layer yang jelas** ditolak jika agent lain mungkin memindahkan selection atau halaman dalam satu menit terakhir tanpa diketahui pemanggil. Panggil `get_status` atau `get_selection` dulu, lalu ulangi.
+
+Tidak ada yang mencegah dua agent mengubah layer yang sama secara berurutan. Beri tiap agent layarnya sendiri. Saat sebuah edit gagal, undo-nya masih bisa mengenai edit Anda sejak saat itu, seperti sebelumnya; edit agent lain berada di langkah undo yang terpisah.
 
 ## Pengembangan
 

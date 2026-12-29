@@ -30,6 +30,25 @@
         margin: 6px 0 10px;
         color: var(--figma-color-text-secondary, #757575);
       }
+      .agents {
+        margin: 0 0 10px;
+        padding: 0;
+        list-style: none;
+      }
+      .agents li {
+        display: flex;
+        gap: 8px;
+      }
+      .agents .name {
+        font-weight: 600;
+      }
+      .agents .detail {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--figma-color-text-secondary, #757575);
+      }
       .log {
         margin: 0;
         padding: 0;
@@ -54,46 +73,71 @@
   <body>
     <div class="status"><span id="dot" class="dot"></span><span id="label">Connecting…</span></div>
     <p id="hint" class="hint"></p>
+    <ul id="agents" class="agents"></ul>
     <ul id="log" class="log"></ul>
 
     <script>
-      // The port must match FIGMA_BRIDGE_PORT on the MCP server and
-      // devAllowedDomains in manifest.json.
-      const WS_URL = "ws://localhost:3055";
+      // Every agent session runs its own MCP server, on the first free port of
+      // these. Keep them in step with DEFAULT_PORT and LAST_PORT in
+      // src/protocol.ts and devAllowedDomains in manifest.json.
+      const PORTS = [3055, 3056, 3057, 3058, 3059, 3060, 3061, 3062, 3063, 3064];
       const RETRY_MS = 2000;
       const MAX_LOG_ENTRIES = 7;
 
       const dot = document.getElementById("dot");
       const label = document.getElementById("label");
       const hint = document.getElementById("hint");
+      const agentList = document.getElementById("agents");
       const log = document.getElementById("log");
 
-      let socket = null;
-      const inflight = new Map(); // command id -> { command, started }
+      const links = new Map(); // port -> { port, socket, agent }, only while connected
+      const inflight = new Map(); // command id -> { command, started, link }
 
-      function setConnected(connected) {
-        dot.classList.toggle("connected", connected);
-        label.textContent = connected ? "Connected to MCP server" : "Waiting for MCP server…";
-        hint.textContent = connected
-          ? "Keep this window open while the agent works."
-          : "Start your agent (the MCP server listens on " + WS_URL + "). Retrying automatically.";
+      const nameOf = (link) => (link.agent && link.agent.name) || "Agent";
+
+      function addText(parent, className, text) {
+        const part = document.createElement("span");
+        part.className = className;
+        part.textContent = text;
+        parent.append(part);
       }
 
-      function addLogEntry(command, ok, ms) {
+      /** Shows who is connected and at which port, and what each is doing. */
+      function showAgents() {
+        const connected = Array.from(links.values()).sort((a, b) => a.port - b.port);
+        dot.classList.toggle("connected", connected.length > 0);
+        label.textContent = connected.length > 1 ? connected.length + " agents connected"
+          : connected.length ? "Connected to MCP server" : "Waiting for MCP server…";
+        hint.textContent = connected.length > 1 ? "Edits take turns. Keep this window open while the agents work."
+          : connected.length ? "Keep this window open while the agent works."
+          : "Start your agent (the MCP server listens on localhost:" + PORTS[0] + "). Retrying automatically.";
+        agentList.replaceChildren(...connected.map((link) => {
+          const item = document.createElement("li");
+          const running = Array.from(inflight.values()).filter((request) => request.link === link).pop();
+          addText(item, "name", nameOf(link));
+          addText(item, "detail", running ? running.command : (link.agent && link.agent.folder) || "");
+          addText(item, "port", String(link.port));
+          return item;
+        }));
+      }
+
+      function addLogEntry({ command, started, link }, ok) {
         const item = document.createElement("li");
         if (!ok) item.className = "failed";
-        const name = document.createElement("span");
-        name.textContent = (ok ? "✓ " : "✗ ") + command;
-        const time = document.createElement("span");
-        time.className = "time";
-        time.textContent = ms + " ms";
-        item.append(name, time);
+        addText(item, "command", (ok ? "✓ " : "✗ ") + (links.size > 1 ? nameOf(link) + " " : "") + command);
+        addText(item, "time", Date.now() - started + " ms");
         log.prepend(item);
         while (log.children.length > MAX_LOG_ENTRIES) log.lastChild.remove();
       }
 
       function toPlugin(message) {
         parent.postMessage({ pluginMessage: message }, "*");
+      }
+
+      /** The main thread keeps apart what each agent did and has seen. */
+      function agentsChanged() {
+        toPlugin({ type: "agents", agents: Array.from(links.values(), (link) => ({ client: link.client, name: nameOf(link) })) });
+        showAgents();
       }
 
       // Figma stops rendering (and exports hang) while its window is hidden, so
@@ -103,56 +147,86 @@
       }
       document.addEventListener("visibilitychange", reportVisibility);
 
-      function connect() {
-        const ws = new WebSocket(WS_URL);
-        socket = ws;
+      function connect(port) {
+        const socket = new WebSocket("ws://localhost:" + port);
+        // What the main thread knows this agent by. The port alone would hand what
+        // it remembers of an agent to the next one on that port.
+        const link = { port, socket, agent: null, client: String(port) };
+        let closed = false;
 
-        ws.onopen = () => {
-          setConnected(true);
+        socket.onopen = () => {
+          links.set(port, link);
+          agentsChanged();
+          // The main thread answers with a hello, which goes to every server.
           toPlugin({ type: "ws-open", startPermits: true });
           reportVisibility();
         };
 
-        ws.onmessage = (event) => {
+        socket.onmessage = (event) => {
           let message;
           try {
             message = JSON.parse(event.data);
           } catch (_) {
             return;
           }
-          if (message.type === "command") {
-            inflight.set(message.id, { command: message.command, started: Date.now() });
+          if (!message || typeof message !== "object") return;
+          if (message.type === "agent") {
+            link.agent = message.agent;
+            if (typeof message.session === "string") link.client = port + "/" + message.session.slice(0, 64);
+            return agentsChanged();
           }
-          toPlugin(message);
+          if (!["command", "start", "cancel"].includes(message.type)) return;
+          if (message.type === "command") {
+            inflight.set(message.id, { command: message.command, started: Date.now(), link });
+            showAgents();
+          }
+          // Last, so that a server cannot speak for another agent.
+          toPlugin({ ...message, client: link.client });
         };
 
-        ws.onclose = () => {
-          if (socket !== ws) return;
-          socket = null;
-          for (const id of inflight.keys()) toPlugin({ type: "cancel", id });
-          inflight.clear();
-          setConnected(false);
-          setTimeout(connect, RETRY_MS);
+        socket.onclose = () => {
+          if (closed) return;
+          closed = true;
+          if (links.get(port) === link) {
+            links.delete(port);
+            // Only this agent's commands. The others go on.
+            for (const [id, request] of Array.from(inflight)) {
+              if (request.link !== link) continue;
+              inflight.delete(id);
+              toPlugin({ type: "cancel", id });
+            }
+            agentsChanged();
+          }
+          setTimeout(() => connect(port), RETRY_MS);
         };
       }
 
-      // Replies from the plugin's main thread, to be forwarded to the MCP server.
+      function send(link, payload) {
+        if (link.socket.readyState === WebSocket.OPEN) link.socket.send(JSON.stringify(payload));
+      }
+
+      // Replies from the plugin's main thread, for the server that asked.
       window.onmessage = (event) => {
         const message = event.data && event.data.pluginMessage;
-        if (!message || message.type !== "to-server") return;
-        const payload = message.payload;
-        const request = payload && inflight.get(payload.id);
-        if (!request && payload?.type !== "hello") return;
-        // A start request is not a reply. Keep tracking it through disconnects.
-        if (request && payload.type !== "ready") {
-          inflight.delete(payload.id);
-          addLogEntry(request.command, payload.ok === true, Date.now() - request.started);
+        const payload = message && message.type === "to-server" && message.payload;
+        if (!payload) return;
+        if (payload.type === "hello") {
+          links.forEach((link) => send(link, payload));
+          return;
         }
-        if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
+        const request = inflight.get(payload.id);
+        if (!request) return;
+        // A start request is not a reply. Keep tracking it through disconnects.
+        if (payload.type !== "ready") {
+          inflight.delete(payload.id);
+          addLogEntry(request, payload.ok === true);
+          showAgents();
+        }
+        send(request.link, payload);
       };
 
-      setConnected(false);
-      connect();
+      showAgents();
+      PORTS.forEach(connect);
     </script>
   </body>
 </html>

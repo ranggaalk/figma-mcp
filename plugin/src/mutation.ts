@@ -1,7 +1,8 @@
 // Serialize edits. Undo is best effort and cannot establish ownership.
 
 import type { CommandMessage } from "../../src/protocol";
-import { agentEditEnded, agentEditStarted } from "./changes";
+import { agentEditEnded, agentEditStarted, othersReported } from "./changes";
+import { clientName } from "./clients";
 import { Run } from "./run";
 import { pageSwitches } from "./show";
 import { errorMessage } from "./util";
@@ -45,6 +46,7 @@ type Outcome = "not started" | "cancelling" | "unconfirmed" | "committed" | "pre
 interface Status {
   id: string;
   command: string;
+  client?: string;
   cancelledAt?: string;
   undo?: "not attempted" | "marker removed" | "unverified";
   setters?: "pending" | "settled";
@@ -57,10 +59,14 @@ const recent = new Map<string, Status>();
 const cancelled: Status[] = [];
 const stops = new Map<string, () => void>();
 const permits = new Map<string, (budgetMs: number) => void>();
+/** The edit at the head of the queue. */
+let working: Status | undefined;
 let writeLock: { id: string; command: string; hint: string } | undefined;
 
-export function cancellationStatus() {
-  return { lastCancellation: cancelled[0], recentCancellations: cancelled.slice(), writeLock };
+/** Only the agent's own: it cannot do anything with the ids of another. The lock concerns all of them. */
+export function cancellationStatus(client: string | undefined) {
+  const own = cancelled.filter((state) => state.client === client);
+  return { lastCancellation: own[0], recentCancellations: own, writeLock };
 }
 
 export function commandFinished(id: string): void {
@@ -128,7 +134,7 @@ export function runMutation<T>(
   // A waiting build follows bridge selections too, but only uses the
   // revision to decide whether to show its result (see build_design).
   const view = command === "execute_code" || command === "build_design" ? watchView(command) : undefined;
-  const state: Status = { id, command, outcome: "not started", hint: "The command did not start." };
+  const state: Status = { id, command, client: message.client, outcome: "not started", hint: "The command did not start." };
   active.set(id, state);
   const local = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
   const limit = Math.min(local, message.budgetMs ?? 0);
@@ -140,6 +146,7 @@ export function runMutation<T>(
     return new Error(
       started ? `Did not finish within ${limit} ms (including queue time).`
         : "The command expired in the queue and did not start. No changes were made." +
+          (working && working.client !== state.client ? ` ${clientName(working.client)} was still running ${working.command}. Edits of several agents take turns.` : "") +
           (pageSwitches.size ? " Figma is still switching the page for an earlier show_in_figma. It does not finish while its window is hidden." : ""),
     );
   };
@@ -171,6 +178,12 @@ export function runMutation<T>(
       checkDeadline();
       if (writeLock && !options.viewOnly) {
         throw new Error(`A previous Figma setter has not settled (${writeLock.command}, ${writeLock.id}). This edit did not start. ${writeLock.hint}`);
+      }
+
+      const reported = options.viewOnly ? undefined : othersReported(message.client);
+      if (reported) {
+        await Promise.race([reported, stopped]);
+        checkDeadline();
       }
 
       // The plugin thread may only have received the command AFTER the
@@ -212,7 +225,8 @@ export function runMutation<T>(
           viewRun.stop();
         }
       }
-      agentEditStarted();
+      working = state;
+      agentEditStarted(message.client);
       return await mutate(work, stopped, checkDeadline, options, state);
     } finally {
       view?.release();
@@ -220,6 +234,7 @@ export function runMutation<T>(
       viewScripts.delete(running);
       finished();
       if (started && !options.viewOnly) agentEditEnded();
+      if (working === state) working = undefined;
       clearTimeout(timer);
       stops.delete(id);
       permits.delete(id);

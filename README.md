@@ -92,11 +92,11 @@ On Windows or WSL, or if the command is not found, see [setup details](docs/refe
 ```mermaid
 flowchart LR
     A["AI agent"] <-->|"MCP over stdio"| B["figma-mcp-bridge"]
-    B <-->|"WebSocket<br/>localhost:3055"| C["Figma plugin"]
+    B <-->|"WebSocket<br/>localhost:3055–3064"| C["Figma plugin"]
     C <-->|"Plugin API"| D["Your open file"]
 ```
 
-The server listens only on `127.0.0.1`, and the plugin's manifest allows no address other than `localhost:3055`. What the agent reads from your file goes to the AI provider you use, as with any other tool.
+The server listens only on `127.0.0.1`, and the plugin's manifest allows no address other than `localhost`, ports 3055 to 3064. What the agent reads from your file goes to the AI provider you use, as with any other tool.
 
 One JSON spec describes a whole tree. The bridge checks all of it before it creates anything, loads the fonts, and applies Figma's sizing rules in the right order:
 
@@ -154,7 +154,8 @@ The [reference](docs/reference.md#safety) covers the edge cases.
 | You see | Do |
 | --- | --- |
 | The plugin keeps saying **Waiting for MCP server…** | Start your agent. On WSL, Windows may not reach `localhost:3055`: see [common problems](docs/reference.md#common-problems) |
-| **Port 3055 is already in use** | Another agent session runs this server. Close one of them |
+| **Ports 3055 to 3064 are all in use** | Ten agent sessions run this server. Close one of them |
+| A second agent says the plugin is not connected | Close the plugin window and run it again; an older one knows only port 3055 |
 | **The plugin is version X but this MCP server is Y** | [Update both](docs/reference.md#after-an-update) |
 | A screenshot fails because the window is hidden | Put Figma beside your terminal; Figma does not render while minimized or fully covered |
 

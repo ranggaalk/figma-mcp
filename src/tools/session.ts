@@ -10,7 +10,7 @@ export function registerSessionTools({ server, bridge, guarded }: ToolContext): 
     {
       title: "See what the user changed",
       description:
-        "List the layers the user (or a colleague) created, changed or deleted since the last call, or since the plugin started, with the changed properties and their present values. Your own changes through this bridge are left out. Call it before continuing on a design the user may have edited. Only pages opened while the plugin runs are watched.",
+        "List the layers the user (or a colleague) created, changed or deleted since the last call, or since the plugin started, with the changed properties and their present values. Your own changes through this bridge are left out; those of other agents are listed under byOtherAgents. Call it before continuing on a design the user may have edited. Only pages opened while the plugin runs are watched.",
       inputSchema: {
         keep: z.boolean().default(false).describe("Do not start over: report the same changes again next time."),
         limit: z.number().int().min(1).max(500).default(100).describe("Maximum layers per call. If omitted is positive, call again with keep: false to read the remaining changes."),
