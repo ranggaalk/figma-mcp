@@ -16,6 +16,7 @@ import {
   weightOfStyle,
   type FontRequest,
 } from "./fonts";
+import { layersOn } from "./cursors";
 import { hasPaint, isIcon, setLineWeight } from "./icons";
 import { instanceAround } from "./layers";
 import { findComponent, findStyle, findVariable, textLayerNames, type ComponentLike, type StyleKind } from "./library";
@@ -1374,6 +1375,7 @@ async function buildPlan(
   resources: Resources,
   created: CreatedNode[],
   cell?: { row: number; column: number },
+  onCreated?: (node: SceneNode) => void,
 ): Promise<SceneNode> {
   const topLevel = parent.type === "PAGE";
   const node = await createNode(plan, resources, topLevel);
@@ -1391,9 +1393,10 @@ async function buildPlan(
   if (plan.y !== undefined) node.y = plan.y;
   applyConstraints(node, plan);
   created.push({ path: plan.path, id: node.id, name: node.name, type: node.type });
+  onCreated?.(node);
   const children = plan.children || [];
   for (let i = 0; i < children.length; i++) {
-    await buildPlan(children[i], node as FrameNode, undefined, resources, created, plan.cells && plan.cells.at[i]);
+    await buildPlan(children[i], node as FrameNode, undefined, resources, created, plan.cells && plan.cells.at[i], onCreated);
   }
   return node;
 }
@@ -1402,7 +1405,7 @@ async function buildPlan(
 export function freeSpot(page: PageNode): { x: number; y: number } {
   let right = -Infinity;
   let top = Infinity;
-  for (const child of page.children) {
+  for (const child of layersOn(page)) {
     const box = child.absoluteBoundingBox;
     if (!box) continue;
     right = Math.max(right, box.x + box.width);
@@ -1430,7 +1433,12 @@ export interface BuildResult {
   created: CreatedNode[];
 }
 
-export async function buildDesign(params: { spec: unknown; parentId?: string; index?: number }, beginWrite?: () => void): Promise<BuildResult> {
+export async function buildDesign(
+  params: { spec: unknown; parentId?: string; index?: number },
+  beginWrite?: () => void,
+  /** Called for every layer, with the number made so far. */
+  progress?: (count: number, node: SceneNode, root: SceneNode) => void,
+): Promise<BuildResult> {
   const parent = await resolveParent(params.parentId);
   if (params.index !== undefined) {
     const max = parent.children.length;
@@ -1444,11 +1452,13 @@ export async function buildDesign(params: { spec: unknown; parentId?: string; in
   const spot = parent.type === "PAGE" && plan.x === undefined && plan.y === undefined ? freeSpot(parent as PageNode) : undefined;
   const created: CreatedNode[] = [];
   beginWrite?.();
-  const root = await buildPlan(plan, parent, params.index, resources, created);
-  if (spot) {
-    root.x = spot.x;
-    root.y = spot.y;
-  }
+  let first: SceneNode | undefined;
+  const root = await buildPlan(plan, parent, params.index, resources, created, undefined, (node) => {
+    // In its place from the start, for whoever is watching.
+    if (!first && spot) Object.assign(node, spot);
+    first ??= node;
+    progress?.(created.length, node, first);
+  });
   return { root, created };
 }
 

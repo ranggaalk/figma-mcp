@@ -11,6 +11,7 @@
 
 import type { CommandParams } from "../../src/protocol";
 import { clientName } from "./clients";
+import { aboutCursor } from "./cursors";
 import { serializeEffect, serializePaints } from "./serialize";
 import { orMixed, round, safe, type Json } from "./util";
 
@@ -54,6 +55,12 @@ let editEnded = 0;
 /** Names by id, so a deleted layer can still be named. */
 const names: Record<string, string> = {};
 let indexed = 0;
+export const lastName = (id: string): string | undefined => names[id];
+
+/** Other modules that follow what changes on the pages. */
+const followers: Array<(change: NodeChange, byAgent: boolean) => void> = [];
+export const onNodeChange = (follower: (change: NodeChange, byAgent: boolean) => void) => { followers.push(follower); };
+
 const watched: Record<string, boolean> = {};
 
 /** The lists of an agent, which start here if it has none. */
@@ -104,7 +111,9 @@ function remember(node: SceneNode): void {
 function onChange(event: NodeChangeEvent): void {
   const byAgent = agentEdits > 0 || Date.now() < agentUntil;
   for (const change of event.nodeChanges) {
+    if (aboutCursor(change)) continue;
     const { node } = change;
+    for (const follower of followers) follower(change, byAgent && change.origin !== "REMOTE");
     if (!node.removed) {
       const name = safe(() => (node as SceneNode).name);
       if (name !== undefined) names[change.id] = name;
@@ -202,9 +211,13 @@ async function report(tracker: Tracker, params: CommandParams["get_changes"]): P
   let insideNew = 0;
   const snapshot = { ...entries };
   const ids = tracker.order.slice();
-  for (const id of ids) {
+  // Found in Figma: a layer removed just now is looked for on Figma's server.
+  // That takes 0.2 seconds, or 10 and then an error if the connection is bad.
+  const nodes = await Promise.all(ids.map((id) => (snapshot[id].change === "deleted" ? null : figma.getNodeByIdAsync(id).catch(() => null))));
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
     const entry = snapshot[id];
-    const node = entry.change === "deleted" ? null : ((await figma.getNodeByIdAsync(id)) as SceneNode | null);
+    const node = nodes[i] as SceneNode | null;
     // Undo can remove a layer without Figma saying so.
     if (!node && entry.change !== "deleted") continue;
     // A pasted screen reports every layer in it; the topmost one says enough.

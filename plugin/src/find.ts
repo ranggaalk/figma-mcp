@@ -1,6 +1,7 @@
 // find_nodes: searching large files without reading whole trees.
 
 import type { CommandParams } from "../../src/protocol";
+import { isCursor } from "./cursors";
 import { ensureAllPagesLoaded, pageOf } from "./library";
 import { MAX_TEXT_CHARS } from "./serialize";
 import { requireNode, round, type Json } from "./util";
@@ -44,6 +45,7 @@ export async function findNodes(params: CommandParams["find_nodes"]): Promise<Js
       : (scope.findAll() as SceneNode[]);
 
   const matches = candidates.filter((node) => {
+    if (isCursor(node)) return false;
     if (query && node.name.toLowerCase().indexOf(query) === -1) return false;
     if (text && (node.type !== "TEXT" || node.characters.toLowerCase().indexOf(text) === -1)) return false;
     return true;

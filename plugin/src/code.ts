@@ -7,10 +7,12 @@ import {
   type CommandMessage, type CommandName, type CommandParams,
 } from "../../src/protocol";
 import { scriptEffects } from "../../src/script-effects";
+import { storyOf, tell, watch } from "./activity";
 import { auditDesignSystem } from "./audit";
 import { buildDesign, describeCreated, updateNodes } from "./builder";
 import { getChanges, trackAgents, watchPage } from "./changes";
 import { checkDesign, quickCheck } from "./checks";
+import { clearLeftovers, cursorsOf, layersOn, removeCursors, showCursors } from "./cursors";
 import { connectedClients, editSent, otherAgents, othersBusy, setClients } from "./clients";
 import { getCodeContext } from "./code-context";
 import { createComponentSet } from "./components";
@@ -25,7 +27,7 @@ import { linkPrototype, prepareHandoff } from "./handoff";
 import { placeImage } from "./images";
 import { editLayers, targetNode } from "./layers";
 import { getComponents, libraryVariables, librarySnapshot } from "./library";
-import { cancellationStatus, cancelMutation, commandFinished, permitStart, runMutation } from "./mutation";
+import { cancellationStatus, cancelMutation, commandFinished, permitStart, runMutation, whatIsLeft } from "./mutation";
 import { previewDesign } from "./preview";
 import { MAX_CHILDREN, serializeEffect, serializeNode, serializePaints, serializeTextCase, serializeVariableValue, summarize } from "./serialize";
 import { showInFigma } from "./show";
@@ -34,7 +36,8 @@ import { replaceUsages, findUsages } from "./usages";
 import { clampDepth, errorMessage, requireNode, type Json } from "./util";
 import { callerView, commandReceived, editReceived, selectBuilt, unseenEdits, viewRevision } from "./view";
 
-figma.showUI(__html__, { width: 300, height: 240, themeColors: true });
+const WINDOW_WIDTH = 320;
+figma.showUI(__html__, { width: WINDOW_WIDTH, height: 600, themeColors: true });
 
 function toServer(payload: unknown): void {
   figma.ui.postMessage({ type: "to-server", payload });
@@ -46,6 +49,8 @@ const sessionId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 // An older ui.html treats 'ready' as the final reply and drops the real
 // result. Do not advertise editing support through that relay.
 let startPermits = false;
+/** The window shows what the agents do, and wants the servers to tell it. */
+let activity = false;
 
 function sendHello(): void {
   toServer({
@@ -57,6 +62,7 @@ function sendHello(): void {
       pageName: figma.currentPage.name,
       editorType: figma.editorType,
       pluginVersion: PLUGIN_VERSION,
+      ...(activity ? { activity } : {}),
     },
   });
 }
@@ -64,22 +70,41 @@ function sendHello(): void {
 figma.on("currentpagechange", () => {
   sendHello();
   watchPage(figma.currentPage);
+  clearLeftovers(figma.currentPage);
 });
 watchPage(figma.currentPage);
+clearLeftovers(figma.currentPage);
+figma.on("close", removeCursors);
 
 figma.ui.onmessage = async (msg: any) => {
   if (!msg || typeof msg !== "object") return;
   if (msg.type === "ws-open") {
     startPermits = msg.startPermits === true;
+    activity = msg.activity === true;
     sendHello();
   } else if (msg.type === "agents") {
     setClients(msg.agents);
     trackAgents(connectedClients());
+    cursorsOf(connectedClients());
+  } else if (msg.type === "window-ready") {
+    const saved = await figma.clientStorage.getAsync(WINDOW_KEY).catch(() => undefined);
+    figma.ui.postMessage({ type: "window", compact: saved?.compact === true, cursors: saved?.cursors !== false });
+  } else if (msg.type === "window") {
+    // Without pictures while it is small. `height` follows what is in it.
+    watch(msg.compact !== true);
+    showCursors(msg.cursors === true);
+    if (msg.height >= 40) figma.ui.resize(WINDOW_WIDTH, Math.min(900, Math.round(msg.height)));
+    if (msg.save === true) await figma.clientStorage.setAsync(WINDOW_KEY, { compact: msg.compact === true, cursors: msg.cursors === true }).catch(() => undefined);
+  } else if (msg.type === "show" && typeof msg.nodeId === "string") {
+    // The user pressed this, so it is the user who moves the selection.
+    await showInFigma({ nodeIds: [msg.nodeId] }).catch(() => figma.notify("Layer ini sudah tidak ada, atau halamannya belum bisa dibuka."));
   } else if (msg.type === "visibility") setWindowHidden(msg.hidden === true);
   else if (msg.type === "cancel" && typeof msg.id === "string") cancelMutation(msg.id);
   else if (msg.type === "start" && typeof msg.id === "string") permitStart(msg.id, msg.budgetMs);
   else if (msg.type === "command" && typeof msg.id === "string") await handleCommand(msg as CommandMessage);
 };
+
+const WINDOW_KEY = "window";
 
 type Handlers = { [K in CommandName]: (params: CommandParams[K], message: CommandMessage) => Promise<unknown> };
 
@@ -109,7 +134,7 @@ const handlers: Handlers = {
   }),
 
   get_document_info: async () => {
-    const children = figma.currentPage.children;
+    const children = layersOn(figma.currentPage);
     return {
       fileName: figma.root.name,
       currentPage: { id: figma.currentPage.id, name: figma.currentPage.name },
@@ -167,8 +192,9 @@ const handlers: Handlers = {
   build_design: async (params, message) => {
     const parentId = params.parentId ?? callerView(message.overlaps).page();
     const view = viewRevision();
+    const story = storyOf(message.id);
     const built = await runMutation(message, async (begin) => {
-      const result = await buildDesign({ ...params, parentId }, begin);
+      const result = await buildDesign({ ...params, parentId }, begin, story && ((count, node, root) => story.built(count, node, root)));
       if (!othersBusy(message.client) && selectBuilt(result.root, view)) figma.viewport.scrollAndZoomIntoView([result.root]);
       return result;
     }, BUILD_TIMEOUT_MS);
@@ -291,11 +317,14 @@ async function handleCommand(msg: CommandMessage): Promise<void> {
       editReceived(msg.id, msg.command, msg.client);
       editSent(msg.client);
     }
+    const story = tell(msg);
     const handler = handlers[msg.command as CommandName] as (params: unknown, message: CommandMessage) => Promise<unknown>;
     const result = await handler(msg.params || {}, msg);
     toServer({ id: msg.id, ok: true, result });
+    story?.answered(result);
   } catch (err) {
     toServer({ id: msg.id, ok: false, error: errorMessage(err) });
+    storyOf(msg.id)?.failed(whatIsLeft(msg.id));
   } finally {
     commandFinished(msg.id);
     answered();

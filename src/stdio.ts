@@ -105,6 +105,13 @@ export function forwardInput(source: Readable, input: Transform, transport: Stdi
   source.pipe(input);
 }
 
+/** The text of a reply that says the call failed. */
+function errorIn(reply: object): string | undefined {
+  const { error, result } = reply as { error?: { message: string }; result?: { isError?: boolean; content?: Array<{ text?: string }> } };
+  if (error) return error.message;
+  return result?.isError ? (result.content?.[0]?.text ?? "").replace(/^Error: /, "") : undefined;
+}
+
 /**
  * Gives every tool call its place in line as it arrives (FigmaBridge.takeTurn),
  * and takes it back when the call is answered or cancelled. Connect the server
@@ -112,11 +119,11 @@ export function forwardInput(source: Readable, input: Transform, transport: Stdi
  * received so far has been answered.
  */
 export function followRequests(bridge: FigmaBridge, transport: StdioServerTransport): () => Promise<void> {
-  const open = new Map<RequestId, () => void>();
+  const open = new Map<RequestId, (error?: string) => void>();
   let onIdle: (() => void) | undefined;
-  const finish = (id: RequestId | undefined) => {
+  const finish = (id: RequestId | undefined, error?: string) => {
     if (id === undefined) return;
-    open.get(id)?.();
+    open.get(id)?.(error);
     if (open.delete(id) && !open.size) onIdle?.();
   };
   const { onmessage } = transport;
@@ -126,19 +133,19 @@ export function followRequests(bridge: FigmaBridge, transport: StdioServerTransp
     if (!("method" in message)) return receive();
     if (!("id" in message)) {
       // The SDK never answers a cancelled request. It cannot send an edit any more either.
-      if (message.method === "notifications/cancelled") finish((message.params as { requestId?: RequestId } | undefined)?.requestId);
+      if (message.method === "notifications/cancelled") finish((message.params as { requestId?: RequestId } | undefined)?.requestId, "Cancelled by the agent.");
       return receive();
     }
     const { id } = message;
     finish(id);
     open.set(id, () => {});
-    if (message.method === "tools/call") open.set(id, bridge.takeTurn(receive));
+    if (message.method === "tools/call") open.set(id, bridge.takeTurn(receive, message.params as { name: string; arguments?: unknown }));
     else receive();
   };
   transport.send = (message) => {
     // Written once this returns. It can stay pending for as long as nobody reads it.
     const sent = send(message);
-    if (!("method" in message)) finish(message.id);
+    if (!("method" in message)) finish(message.id, errorIn(message));
     return sent;
   };
   return () => new Promise((resolve) => {

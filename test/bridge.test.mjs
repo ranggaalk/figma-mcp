@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { after, before, test } from "node:test";
 import WebSocket from "ws";
-import { connectPlugin, jsonOf, rawServer, ROOT, sleep, startServer, testPort, textOf, tryConnect } from "./helpers.mjs";
+import { FakeElement, connectPlugin, jsonOf, rawServer, ROOT, sleep, startServer, testPort, textOf, tryConnect } from "./helpers.mjs";
 import { createMockFigma } from "./mock-figma.mjs";
 import { PLUGIN_VERSION, PROTOCOL_VERSION } from "../dist/protocol.js";
 import { FigmaBridge } from "../dist/bridge.js";
@@ -28,10 +28,10 @@ after(() => server.close());
 
 test("the UI relay cancels pending commands on disconnect and drops late replies", () => {
   const html = readFileSync(new URL("../plugin/ui.html", import.meta.url), "utf8");
-  const source = html.match(/<script>([\s\S]+?)<\/script>/)[1].replace(/const PORTS = \[.*\];/, "const PORTS = [3055];");
+  const source = html.match(/<script>([\s\S]+?)<\/script>/)[1].replace("LAST_PORT = 3064;", "LAST_PORT = 3055;");
   const window = {};
-  const element = () => ({ classList: { toggle() {} }, children: [], append() {}, prepend() {}, replaceChildren() {} });
-  const document = { getElementById: element, createElement: element, addEventListener() {} };
+  const app = new FakeElement("main");
+  const document = { getElementById: () => app, createElement: (tag) => new FakeElement(tag), createTextNode: (text) => ({ text }), addEventListener() {} };
   const messages = [];
   const sent = [];
   let socket;
@@ -41,10 +41,12 @@ test("the UI relay cancels pending commands on disconnect and drops late replies
     constructor() { socket = this; }
     send(data) { sent.push(JSON.parse(data)); }
   }
-  const parent = { postMessage: ({ pluginMessage }) => messages.push(pluginMessage) };
-  new Function("window", "document", "parent", "WebSocket", "setTimeout", source)(window, document, parent, MockSocket, (fn) => fn());
+  // What the window says about itself is not part of the relay.
+  const parent = { postMessage: ({ pluginMessage }) => { if (!pluginMessage.type.startsWith("window")) messages.push(pluginMessage); } };
+  const later = (fn, ms) => { if (ms === 2000) fn(); };
+  new Function("window", "document", "parent", "WebSocket", "setTimeout", source)(window, document, parent, MockSocket, later);
   socket.onopen();
-  assert.deepEqual(messages.slice(0, 2), [{ type: "agents", agents: [{ client: "3055", name: "Agent" }] }, { type: "ws-open", startPermits: true }]);
+  assert.deepEqual(messages.slice(0, 2), [{ type: "agents", agents: [{ client: "3055", name: "Agent" }] }, { type: "ws-open", startPermits: true, activity: true }]);
   const original = socket;
   const command = { type: "command", id: "first", command: "execute_code", params: {} };
   // The port comes from the relay. A server cannot name another.

@@ -1,4 +1,5 @@
 node_modules/
 dist/
 plugin/code.js
+plugin/ui.html
 .DS_Store

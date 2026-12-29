@@ -1,11 +1,12 @@
 // Serialize edits. Undo is best effort and cannot establish ownership.
 
 import type { CommandMessage } from "../../src/protocol";
+import { beforeEdit, editRuns, storyOf } from "./activity";
 import { agentEditEnded, agentEditStarted, othersReported } from "./changes";
 import { clientName } from "./clients";
 import { Run } from "./run";
 import { pageSwitches } from "./show";
-import { errorMessage } from "./util";
+import { errorMessage, safe } from "./util";
 import { editStarted, selectionTurn, watchView } from "./view";
 
 const ROLLBACK_MARKER_KEY = "mcpBridgeRollback";
@@ -59,6 +60,8 @@ const recent = new Map<string, Status>();
 const cancelled: Status[] = [];
 const stops = new Map<string, () => void>();
 const permits = new Map<string, (budgetMs: number) => void>();
+/** Edits that got as far as changing the document. */
+const wrote = new WeakSet<Status>();
 /** The edit at the head of the queue. */
 let working: Status | undefined;
 let writeLock: { id: string; command: string; hint: string } | undefined;
@@ -67,6 +70,13 @@ let writeLock: { id: string; command: string; hint: string } | undefined;
 export function cancellationStatus(client: string | undefined) {
   const own = cancelled.filter((state) => state.client === client);
   return { lastCancellation: own[0], recentCancellations: own, writeLock };
+}
+
+/** After a failure, for the plugin window: what became of the changes made until then. */
+export function whatIsLeft(id: string): "nothing" | "undone" | "unsure" {
+  const state = active.get(id);
+  if (!state || !wrote.has(state)) return "nothing";
+  return state.undo === "marker removed" ? "undone" : "unsure";
 }
 
 export function commandFinished(id: string): void {
@@ -185,6 +195,11 @@ export function runMutation<T>(
         await Promise.race([reported, stopped]);
         checkDeadline();
       }
+      const ready = options.viewOnly ? undefined : beforeEdit(id, options.readsOnly);
+      if (ready) {
+        await Promise.race([ready, stopped]);
+        checkDeadline();
+      }
 
       // The plugin thread may only have received the command AFTER the
       // server timed out. Require a live round trip at the head of the queue.
@@ -218,6 +233,7 @@ export function runMutation<T>(
       state.hint = "Check the document before retrying. Native Figma calls may still finish.";
       if (options.viewOnly) {
         state.outcome = "unconfirmed";
+        storyOf(id)?.start();
         const viewRun = new Run(false);
         try {
           return await Promise.race([viewRun.within(() => work(() => {})), stopped]);
@@ -227,7 +243,10 @@ export function runMutation<T>(
       }
       working = state;
       agentEditStarted(message.client);
-      return await mutate(work, stopped, checkDeadline, options, state);
+      editRuns(id);
+      const result = await mutate(work, stopped, checkDeadline, options, state);
+      storyOf(id)?.finish(result);
+      return result;
     } finally {
       view?.release();
       turns?.delete(running);
@@ -276,7 +295,9 @@ async function mutate<T>(
     closeStep();
     // Until the work ends, a cancellation is still being handled.
     state.outcome = "cancelling";
+    wrote.add(state);
     writing = true;
+    safe(() => storyOf(state.id)?.begin());
   };
   const deferred = ["update_nodes", "edit_layers", "create_component_set", "build_design", "link_prototype", "fill_from_data", "fix_design",
     "place_image", "replace_usages", "define_tokens", "apply_copy"];
@@ -333,7 +354,10 @@ async function mutate<T>(
     throw new Error(`${message}\n\n${state.hint}`);
   }
   run.stop();
-  if (writing) closeStep();
+  if (writing) {
+    safe(() => storyOf(state.id)?.end(result));
+    closeStep();
+  }
   if (preview) {
     state.outcome = "preview complete";
     state.undo = "not attempted";

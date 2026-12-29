@@ -148,32 +148,63 @@ async function attachSocket(port, figma, origin, helloVersion) {
   throw new Error(`Could not connect to the bridge on port ${port}`);
 }
 
-/** Just enough of a page for ui.html. */
-function fakeElement() {
-  const classes = new Set();
-  const element = {
-    className: "", textContent: "", children: [],
-    classList: { toggle: (name, on) => { classes[on ? "add" : "delete"](name); }, contains: (name) => classes.has(name) },
-    append(...items) { for (const item of items) { item.parent = element; element.children.push(item); } },
-    prepend(item) { item.parent = element; element.children.unshift(item); },
-    replaceChildren(...items) { element.children = []; element.append(...items); },
-    remove() { element.parent.children = element.parent.children.filter((other) => other !== element); },
-    get lastChild() { return element.children.at(-1); },
-    /** The text of its parts, one string per part. */
-    get parts() { return element.children.map((child) => child.textContent); },
-  };
-  return element;
+/** Just enough of a page for the plugin window. */
+export class FakeElement {
+  attributes = {};
+  children = [];
+  className = "";
+  listeners = {};
+  style = { setProperty: (name, value) => { this.style[name] = value; } };
+  // The height of what is in it, for the small window.
+  offsetHeight = 72;
+  constructor(tagName) { this.tagName = tagName; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  append(...items) { for (const item of items) { item.parent = this; this.children.push(item); } }
+  replaceChildren(...items) { this.children = []; this.append(...items); }
+  replaceWith(other) { other.parent = this.parent; this.parent.children[this.parent.children.indexOf(this)] = other; }
+  remove() { this.parent.children = this.parent.children.filter((other) => other !== this); }
+  contains(other) { return this === other || this.children.some((child) => child.contains?.(other)); }
+  get textContent() { return this.children.map((child) => (child instanceof FakeElement ? child.textContent : child.text)).join(" ").replace(/\s+/g, " ").trim(); }
+  get all() { return this.children.flatMap((child) => (child instanceof FakeElement ? [child, ...child.all] : [])); }
+  /** Knows [name] and [name="value"] only. */
+  querySelectorAll(selector) {
+    const [, name, value] = selector.match(/^\[([\w-]+)(?:="(.*)")?\]$/);
+    return this.all.filter((element) => name in element.attributes && (value === undefined || element.attributes[name] === value));
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  closest(selector) {
+    const name = selector.slice(1, -1);
+    return name in this.attributes ? this : (this.parent?.closest(selector) ?? null);
+  }
+  /** Elements with this class. */
+  find(name) { return this.all.filter((element) => element.className.split(" ").includes(name)); }
+  addEventListener(event, listener) { this.listeners[event] = listener; }
+  focus() {}
+  /** Of a canvas. */
+  getContext() { return { drawImage: () => { this.painted = this.width; } }; }
+}
+
+/** Changes constants in a built script. */
+function withSettings(source, settings) {
+  for (const [name, value] of Object.entries(settings)) {
+    const pattern = new RegExp(`\\b${name} = [\\d_e]+;`);
+    assert.match(source, pattern);
+    source = source.replace(pattern, `${name} = ${value};`);
+  }
+  return source;
 }
 
 /**
  * The whole plugin: plugin/code.js against a mocked `figma`, and the script of
  * plugin/ui.html with real sockets, looking at `ports` instead of its own.
+ * Without `cursors`, the user has turned those off. `settings` go into plugin/code.js.
  */
-export function openPlugin({ ports, figma = createMockFigma() }) {
+export function openPlugin({ ports, figma = createMockFigma(), cursors = false, settings = {} }) {
+  if (!cursors) figma.clientStorage.getAsync("window").then((saved) => figma.clientStorage.setAsync("window", { ...saved, cursors }));
   const html = readFileSync(ROOT + "plugin/ui.html", "utf8");
   const [, script] = html.match(/<script>([\s\S]+?)<\/script>/);
-  const source = script.replace(/const PORTS = \[.*\];/, `const PORTS = ${JSON.stringify(ports)};`).replace("RETRY_MS = 2000", "RETRY_MS = 100");
-  assert.ok(source.includes(JSON.stringify(ports)) && source.includes("RETRY_MS = 100"));
+  const source = withSettings(script, { DEFAULT_PORT: ports[0], LAST_PORT: ports.at(-1), RETRY_MS: 100 });
   const sockets = new Map();
   let open = true;
   class IframeSocket {
@@ -189,25 +220,49 @@ export function openPlugin({ ports, figma = createMockFigma() }) {
     get readyState() { return this.ws.readyState; }
     send(data) { this.ws.send(data); }
   }
-  const byId = {};
-  const document = { hidden: false, addEventListener() {}, createElement: fakeElement, getElementById: (id) => (byId[id] ??= fakeElement()) };
+  const app = new FakeElement("main");
+  const document = {
+    hidden: false, activeElement: null, addEventListener() {}, getElementById: () => app,
+    createElement: (tag) => new FakeElement(tag), createTextNode: (text) => ({ text }),
+  };
   const window = {};
-  const code = readFileSync(ROOT + "plugin/code.js", "utf8");
+  /** What the main thread told the window about the commands. */
+  const activity = [];
+  const code = withSettings(readFileSync(ROOT + "plugin/code.js", "utf8"), settings);
   new Function("figma", "__html__", code)(figma, "");
-  figma.ui.postMessage = (pluginMessage) => { if (open) window.onmessage({ data: { pluginMessage } }); };
+  figma.ui.postMessage = (pluginMessage) => {
+    if (!open) return;
+    if (pluginMessage.type === "activity") activity.push(pluginMessage);
+    window.onmessage({ data: { pluginMessage } });
+  };
   // Messages between an iframe and the main thread arrive later, never within the call.
   const parent = { postMessage: ({ pluginMessage }) => setTimeout(() => { if (open) figma.ui.onmessage(pluginMessage); }, 0) };
-  new Function("window", "document", "parent", "WebSocket", source)(window, document, parent, IframeSocket);
+  // Closing the window ends its timers.
+  const later = (fn, ms) => setTimeout(() => { if (open) fn(); }, ms);
+  const createImageBitmap = async (file) => ({ width: file.size, height: 1, close() {} });
+  new Function("window", "document", "parent", "WebSocket", "setTimeout", "createImageBitmap", source)(window, document, parent, IframeSocket, later, createImageBitmap);
+  const texts = (name) => app.find(name).map((element) => element.textContent);
+  const press = (element) => app.listeners.click({ target: element });
   return {
     figma,
-    label: () => byId.label.textContent,
-    /** One line per agent: name, what it does or its folder, port. */
-    agents: () => byId.agents.children.map((item) => item.parts),
-    log: () => byId.log.children.map((item) => item.parts[0]),
+    app,
+    activity,
+    texts,
+    text: () => app.textContent,
+    /** One per agent: name, port, state. */
+    agents: () => app.find("tab").filter((tab) => tab.find("cursor").length).map((tab) => [tab.find("name")[0].textContent, ...tab.find("state")[0].textContent.split(" ")]),
+    /** What each agent did last, in the list of all agents. */
+    everyone: () => texts("agent"),
+    title: () => texts("title")[0],
+    history: () => texts("past"),
+    click: (act) => press(app.querySelector(`[data-act="${act}"]`) ?? assert.fail(`nothing to press for ${act}`)),
+    openTab: (name) => press(app.find("tab").find((tab) => tab.textContent.startsWith(name))),
     dropConnection: (port) => sockets.get(port).terminate(),
-    close: () => {
+    /** The user closes the window, or Figma goes down without a word. */
+    close: ({ crash = false } = {}) => {
       open = false;
       for (const ws of sockets.values()) ws.terminate();
+      if (!crash) for (const listener of figma._test.listeners.close) listener();
     },
   };
 }

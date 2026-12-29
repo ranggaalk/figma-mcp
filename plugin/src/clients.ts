@@ -28,6 +28,12 @@ export function clientName(client: string | undefined): string {
   return name ? `${name} (port ${portOf(client)})` : `the agent on port ${portOf(client)}`;
 }
 
+/** For people: with its port when another agent has the same name, as in the window. */
+export function labelOf(client: string): string {
+  const name = names.get(client) ?? "Agent";
+  return connected.filter((item) => item.name === name).length > 1 ? `${name} ${portOf(client)}` : name;
+}
+
 export function editSent(client: string | undefined): void {
   lastEdit.set(client, Date.now());
 }

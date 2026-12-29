@@ -75,6 +75,8 @@ export function createMockFigma(options = {}) {
   let pictureDelayMs = options.pictureDelayMs ?? 60;
   const stats = { undos: 0, commits: 0, versions: [], fontLoads: 0 };
   const listeners = {};
+  /** figma.clientStorage: outlives the plugin. */
+  const stored = new Map();
 
   // ------------------------------------------------------------------ undo
   // Verified in real Figma: triggerUndo() reverts the uncommitted changes AND
@@ -770,6 +772,16 @@ export function createMockFigma(options = {}) {
   Object.defineProperties(RectProto, Object.getOwnPropertyDescriptors(SideStrokesMixin));
   const EllipseProto = Object.create(GeometryProto);
   const VectorProto = Object.create(GeometryProto);
+  Object.defineProperty(VectorProto, "vectorPaths", {
+    get() { return clone(this._p.vectorPaths ?? []); },
+    set(paths) {
+      for (const { data } of paths) if (!/^M [\d.]+ [\d.]+( L [\d.]+ [\d.]+)+ Z$/.test(data)) throw new Error("in set_vectorPaths: Failed to convert path. Invalid command at " + data);
+      set(this, "vectorPaths", clone(paths));
+      const points = paths.flatMap(({ data }) => [...data.matchAll(/([\d.]+) ([\d.]+)/g)]);
+      set(this, "w", Math.max(...points.map(([, x]) => Number(x))));
+      set(this, "h", Math.max(...points.map(([, , y]) => Number(y))));
+    },
+  });
   // A group has no paints or strokes of its own.
   const GroupProto = Object.create(SceneProto);
   Object.defineProperties(GroupProto, Object.getOwnPropertyDescriptors(ChildrenMixin));
@@ -1938,7 +1950,9 @@ export function createMockFigma(options = {}) {
       (listeners[event] ??= []).push(cb);
     },
     off() {},
-    ui: { onmessage: null, postMessage() {} },
+    ui: { onmessage: null, postMessage() {}, resize: (width, height) => { stats.window = [width, height]; } },
+    clientStorage: { getAsync: async (key) => stored.get(key), setAsync: async (key, value) => void stored.set(key, value) },
+    notify: (message) => { stats.notice = message; },
     viewport: { scrollAndZoomIntoView: (shown) => (stats.shown = shown.map((n) => n.id)), center: { x: 0, y: 0 }, zoom: 1 },
     commitUndo,
     triggerUndo,
@@ -1971,6 +1985,21 @@ export function createMockFigma(options = {}) {
     createText,
     createRectangle: () => createShape(RectProto, "RECTANGLE", "Rectangle"),
     createEllipse: () => createShape(EllipseProto, "ELLIPSE", "Ellipse"),
+    createVector: () => createShape(VectorProto, "VECTOR", "Vector"),
+    group(members, parent) {
+      if (!members.length) throw new Error("in group: First argument must be an array of at least one node");
+      const group = created(onPage(makeNode(GroupProto, "GROUP", { name: "Group" })));
+      group._children = [];
+      const [x, y] = ["x", "y"].map((side) => Math.min(...members.map((node) => node[side])));
+      const [w, h] = [["x", "width"], ["y", "height"]].map(([side, size]) => Math.max(...members.map((node) => node[side] + node[size])));
+      Object.assign(group._p, { x, y, w: w - x, h: h - y });
+      for (const node of members) {
+        group.appendChild(node);
+        Object.assign(node, { x: node.x - x, y: node.y - y });
+      }
+      if (group.parent !== parent) parent.appendChild(group);
+      return group;
+    },
     createComponent,
     createComponentFromNode,
     combineAsVariants,

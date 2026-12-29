@@ -29,7 +29,7 @@ Rincian lengkap [Figma MCP Bridge](../README.id.md). [English](reference.md)
 ## Pemakaian
 
 1. Jalankan agent (MCP server ikut menyala).
-2. Di Figma: `Plugins` → `Development` → `Figma MCP Bridge`. Jendela plugin harus tetap terbuka; statusnya berubah jadi **Connected to MCP server**.
+2. Di Figma: `Plugins` → `Development` → `Figma MCP Bridge`. Jendela plugin harus tetap terbuka; setelah agent tersambung, namanya muncul sebagai tab.
 3. Minta agent mendesain, misalnya "buat layar login mobile di Figma memakai komponen dan warna file ini, lalu periksa hasilnya".
 
 ## Setelah update
@@ -287,7 +287,7 @@ JavaScript tidak bisa dihentikan dari luar, tapi kode yang menunggu hanya bisa b
 - **Error izin `teamlibrary`**: plugin masih memakai manifest lama. Salin ulang `manifest.json` (atau import ulang manifest), lalu jalankan ulang plugin.
 - **"Ports 3055 to 3064 are all in use"**: sepuluh sesi agent sedang menjalankan server ini. Tutup salah satunya. Saat sebuah sesi berakhir, servernya menyelesaikan edit yang sudah diterima, melepas port, lalu berhenti. Server yang dimulai sebelum perilaku ini ditambahkan tetap memegang port sampai prosesnya dihentikan.
 - **Agent kedua bilang plugin tidak tersambung**: jendela plugin dibuka oleh versi lama yang hanya mengenal port 3055. Tutup, lalu jalankan lagi pluginnya.
-- **Ganti port**: ubah di tiga tempat, yaitu env `FIGMA_BRIDGE_PORT` (satu port, atau rentang seperti `3055-3064`), `PORTS` di `plugin/ui.html`, dan `devAllowedDomains` di `plugin/manifest.json`.
+- **Ganti port**: ubah di tiga tempat, yaitu env `FIGMA_BRIDGE_PORT` (satu port, atau rentang seperti `3055-3064`), `DEFAULT_PORT` dan `LAST_PORT` di `src/protocol.ts` (lalu jalankan `bun run build`), dan `devAllowedDomains` di `plugin/manifest.json`.
 
 ## Beberapa agent sekaligus
 
@@ -301,6 +301,32 @@ Setiap sesi agent menjalankan servernya sendiri, di port kosong pertama dari 305
 
 Tidak ada yang mencegah dua agent mengubah layer yang sama secara berurutan. Beri tiap agent layarnya sendiri. Saat sebuah edit gagal, undo-nya masih bisa mengenai edit Anda sejak saat itu, seperti sebelumnya; edit agent lain berada di langkah undo yang terpisah.
 
+## Jendela plugin
+
+Jendela ini menampilkan pekerjaan agent selama Anda melihat file.
+
+- **Tab**: satu untuk tiap agent yang tersambung, dengan port dan keadaannya: *bekerja*, *menunggu* giliran, atau *siap*. Kalau ada dua agent atau lebih, tab *Semua* menampilkan semuanya.
+- **Gambar**: layar yang sedang dikerjakan, dengan kursor agent di layer yang diubahnya. Gambar dibuat di dalam plugin dan tidak keluar dari jendelanya.
+- **Kegiatan**: apa yang sedang dilakukan agent dengan kata sehari-hari, dan nama tool-nya kecil di bawahnya.
+- **Perubahan**: tiap layer dengan nilai sebelum dan sesudahnya, serta tombol *Sebelum* dan *Sesudah* untuk melihat layarnya. Tombol bidik memilih layer itu di kanvas. Ukuran dan posisi hanya ditulis kalau memang diminta agent, atau kalau tidak ada hal lain yang berubah.
+- **Riwayat**: panggilan sebelumnya sejak jendela dibuka. Klik salah satu untuk melihatnya lagi; edit berikutnya mengembalikan jendela ke kegiatan terbaru.
+- **Kegagalan**: apa yang terjadi, apakah ada yang berubah di file, dan pesan aslinya.
+- **Jendela kecil**: tombol dua panah mengecilkannya menjadi satu baris per agent. Plugin mengingat pilihan ini. Selama kecil, tidak ada gambar yang dibuat.
+
+Sebuah edit menunggu gambar "sebelum" paling lama 0,3 detik. Di file nyata, satu perubahan memakan sekitar 30 ms, atau sekitar 120 ms tepat sesudah skrip. Agent dengan server versi lama juga tampil, dengan nama perintah yang dikirimnya, bukan tool yang dipanggilnya.
+
+### Kursor agent di kanvas
+
+Tiap agent punya kursor bernama di kanvas, di layer yang terakhir diubahnya. Tombol panah di jendela plugin menyembunyikan atau menampilkannya, dan pilihan itu diingat.
+
+Figma tidak menyediakan kursor untuk plugin, jadi kursor ini layer sungguhan: grup terkunci bernama `Kursor …`. Akibatnya:
+
+- Kursor hanya berpindah saat agent mengubah file. Saat agent membaca atau memeriksa, kursornya diam.
+- Rekan yang membuka file yang sama ikut melihatnya, dan ekspor satu halaman penuh ikut memuatnya. Ekspor frame tidak.
+- Sekali undo membatalkan edit beserta perpindahan kursornya.
+- Tool lain melewatinya. Selama skrip `execute_code` yang mengubah file berjalan, atau versi disimpan, semua kursor di halaman itu dilepas dulu. Skrip yang hanya membaca masih bisa melihatnya.
+- Kursor hilang lima menit setelah edit terakhir agent itu, sepuluh detik setelah agent terputus, dan saat jendela plugin ditutup. Kalau Figma tertutup mendadak, sisanya dibersihkan saat plugin dijalankan lagi.
+
 ## Pengembangan
 
 ```bash
@@ -310,7 +336,7 @@ bun run test:node   # tes yang sama di Node, memakai `node --test`
 
 Setiap berkas tes punya port sendiri. `TEST_PORT_OFFSET=100` menggeser semuanya, supaya Bun dan Node bisa diuji bersamaan.
 
-Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plugin/code.js`, dengan API Figma tiruan di `test/mock-figma.mjs`. Mock itu meniru aturan Figma yang sering bikin error: font harus dimuat, `FILL`/`HUG` hanya di tempat yang valid, dynamic page loading, dan semantik undo yang diamati di Figma asli.
+Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plugin/code.js` (dan untuk jendela plugin juga `plugin/ui.html`), dengan API Figma tiruan di `test/mock-figma.mjs`. Mock itu meniru aturan Figma yang sering bikin error: font harus dimuat, `FILL`/`HUG` hanya di tempat yang valid, dynamic page loading, dan semantik undo yang diamati di Figma asli.
 
 | Bagian | Lokasi |
 | --- | --- |
@@ -339,6 +365,10 @@ Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plu
 | Plugin: antrean, undo dan rollback | `plugin/src/mutation.ts` |
 | Plugin: halaman dan seleksi selama skrip menunggu | `plugin/src/view.ts` |
 | Plugin: menghentikan kode yang masih menunggu | `plugin/src/run.ts` |
+| Plugin: apa yang ditampilkan jendela tentang sebuah edit, beserta gambarnya | `plugin/src/activity.ts`, `activity-types.ts` |
+| Jendela plugin: sambungan, kata-kata, tata letak | `plugin/src/ui/` |
+| Kursor agent di kanvas | `plugin/src/cursors.ts` |
+| Membangun `plugin/code.js` dan `plugin/ui.html` | `scripts/build-plugin.mjs` |
 | Skill bawaan (dimuat oleh `src/skills.ts`) | `skills/` |
 
 ## Batasan
@@ -347,5 +377,5 @@ Tes menjalankan MCP client sungguhan → `dist/server.js` → WebSocket → `plu
 - Tanpa pilihan eksplisit, perintah dikirim ke plugin yang terakhir terhubung. `select_file` mempertahankan pilihan jika koneksi sesi plugin yang sama pulih. Setelah server atau plugin dijalankan ulang, gunakan `get_status` lalu pilih ulang nomor koneksi dengan `select_file`. Nama yang sama bisa merujuk ke dokumen lain. Input berupa angka saja selalu dianggap ID koneksi. Untuk dokumen bernama angka, gunakan ID yang ditampilkan `get_status`.
 - Jika hasil `get_changes` memuat `omitted`, ulangi panggilan dengan `keep: false` untuk membaca sisanya. Dengan `keep: true`, daftar perubahan tetap tersedia.
 - `get_changes` hanya memantau halaman yang dibuka selama plugin berjalan. Editan Anda yang jatuh tepat saat agent sedang mengubah file (sampai 0,4 detik sesudahnya) bisa terlewat, karena Figma tidak membedakan keduanya.
-- Satu sesi agent pada satu waktu (satu port).
+- Paling banyak sepuluh sesi agent sekaligus, satu per port. Editnya bergiliran.
 - Komentar, membaca version history, dan daftar file/project tidak tersedia (itu hanya ada di REST API).

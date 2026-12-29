@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      :root {
+        --bg: #ffffff;
+        --bg-soft: #f5f5f5;
+        --bg-segment: #ffffff;
+        --canvas: #f0f0f0;
+        --line: #e6e6e6;
+        --text: #1a1a1a;
+        --text-soft: #6b6b6b;
+        --danger: #c4290a;
+        --claude: #b34a26;
+        --on-claude: #ffffff;
+        --codex: #1a1a1a;
+        --on-codex: #ffffff;
+        --none: #6b6b6b;
+        --on-none: #ffffff;
+      }
+      .figma-dark {
+        --bg: #2c2c2c;
+        --bg-soft: #383838;
+        --bg-segment: #5a5a5a;
+        --canvas: #1e1e1e;
+        --line: #444444;
+        --text: #ffffff;
+        --text-soft: #b8b8b8;
+        --danger: #fca397;
+        --claude: #f0916b;
+        --on-claude: #1e1e1e;
+        --codex: #ffffff;
+        --on-codex: #1a1a1a;
+        --none: #b8b8b8;
+        --on-none: #1a1a1a;
+      }
+      .is-claude { --agent: var(--claude); --on-agent: var(--on-claude); }
+      .is-codex { --agent: var(--codex); --on-agent: var(--on-codex); }
+      .is-none { --agent: var(--none); --on-agent: var(--on-none); }
+
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html { background: var(--bg); }
+      body {
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font: 500 13px/18px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-variant-numeric: tabular-nums;
+        user-select: none;
+        cursor: default;
+      }
+      button { border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: default; }
+      :focus-visible { outline: 2px solid var(--text); outline-offset: -2px; border-radius: 4px; }
+      svg { display: block; flex: none; }
+      ul { list-style: none; }
+      p { font-weight: 400; line-height: 20px; }
+
+      #app { display: flex; flex-direction: column; width: 320px; }
+      #app.full { height: 100vh; }
+      #app > * { flex: none; }
+      #app > .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+
+      .small { font-size: 11px; line-height: 16px; font-weight: 400; }
+      .soft { color: var(--text-soft); }
+      .strong { font-weight: 600; }
+      .tool { font: 400 11px/16px Menlo, Consolas, monospace; color: var(--text-soft); }
+      .grow { flex: 1; min-width: 0; }
+      .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .title { font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+      .danger { color: var(--danger); }
+      .meta { display: flex; gap: 8px; min-width: 0; }
+      .meta > * { white-space: nowrap; }
+      .meta > :last-child { overflow: hidden; text-overflow: ellipsis; }
+
+      /* Agents */
+      .cursor { position: relative; flex: none; width: 16px; height: 16px; }
+      .cursor svg { position: absolute; inset: 0; overflow: visible; }
+      .cursor .edge { fill: var(--bg); stroke: var(--bg); stroke-width: 3.6; stroke-linejoin: round; }
+      .cursor .arrow { fill: var(--agent); stroke: var(--agent); stroke-width: 1.4; stroke-linejoin: round; }
+      .tabs { display: flex; gap: 20px; height: 50px; padding: 0 16px; overflow-x: auto; scrollbar-width: none; }
+      .tab { position: relative; flex: none; padding: 8px 0; color: var(--text-soft); }
+      .tab[aria-selected="true"], .tab:hover { color: var(--text); }
+      .tab[aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 0; height: 2px; background: var(--agent, var(--text)); }
+      .tab .name { display: flex; align-items: center; gap: 4px; font-size: 11px; line-height: 16px; font-weight: 600; }
+      .tab .cursor { width: 14px; height: 14px; }
+      .tab .state { display: flex; gap: 4px; color: var(--text-soft); }
+
+      /* The design */
+      .stage { position: relative; height: 192px; overflow: hidden; background: var(--canvas); }
+      .stage.low { height: 132px; }
+      .stage > * { position: absolute; }
+      .stage canvas { display: block; }
+      .outline { border: 1.5px solid var(--agent); box-shadow: 0 0 0 1px var(--bg); }
+      .flag { max-width: 180px; padding: 1px 8px; border: 1px solid var(--bg); border-radius: 6px; background: var(--agent); color: var(--on-agent); font-size: 11px; line-height: 16px; font-weight: 600; }
+      .running { position: relative; height: 2px; overflow: hidden; background: var(--line); }
+      .running::after { content: ""; position: absolute; top: 0; left: 0; width: 120px; height: 2px; background: var(--agent); animation: run 1.6s ease-in-out infinite alternate; }
+      @keyframes run { to { transform: translateX(200px); } }
+      @media (prefers-reduced-motion: reduce) { .running::after { width: 100%; animation: none; } }
+
+      /* What is going on */
+      .head { display: flex; align-items: flex-start; gap: 8px; padding: 16px 16px 12px; }
+      .head .title { display: flex; gap: 8px; }
+      .head .title svg { margin-top: 3px; }
+      .head .meta { margin-top: 4px; }
+      .icon-button { display: flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; background: var(--bg-soft); }
+      .icon-button:hover { background: var(--line); }
+      .body { display: flex; flex-direction: column; gap: 12px; padding: 0 16px 16px; }
+      .list { display: flex; flex-direction: column; gap: 8px; }
+      .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .row > svg, .row > .small:not(.grow) { flex: none; }
+      .row > .small:not(.grow) { max-width: 55%; }
+      .swatch { flex: none; width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgb(128 128 128 / 0.25); }
+      .rest { padding-left: 24px; }
+      .box { padding: 12px; border-radius: 8px; background: var(--bg-soft); }
+      .box .tool { margin-top: 4px; color: var(--text); overflow-wrap: anywhere; user-select: text; }
+      .segment { display: flex; padding: 2px; border-radius: 6px; background: var(--bg-soft); }
+      .segment button { padding: 4px 8px; border-radius: 4px; font-size: 11px; line-height: 16px; font-weight: 400; color: var(--text-soft); }
+      .segment button[aria-pressed="true"] { background: var(--bg-segment); color: var(--text); font-weight: 600; }
+      .layer { display: flex; flex-direction: column; gap: 4px; }
+      .locate { display: flex; flex: none; align-items: center; justify-content: flex-end; width: 24px; height: 24px; color: var(--text-soft); }
+      .locate:hover { color: var(--text); }
+      .prop { display: grid; grid-template-columns: 64px 64px 12px minmax(0, 1fr); align-items: center; gap: 0 8px; padding-left: 24px; font-size: 11px; line-height: 16px; font-weight: 400; color: var(--text-soft); }
+      .prop.long { grid-template-columns: 64px 12px minmax(0, 1fr); }
+      .prop.long .from { grid-column: 2 / 4; }
+      .prop.long .arrow { grid-column: 2; }
+      .prop.only { grid-template-columns: 64px minmax(0, 1fr); }
+      .value { display: flex; align-items: center; gap: 4px; min-width: 0; }
+      .value .swatch { width: 12px; height: 12px; border-radius: 3px; }
+      .value.to { color: var(--text); font-weight: 600; }
+
+      /* History */
+      .history { border-top: 1px solid var(--line); padding-bottom: 8px; }
+      .history > .row { padding: 12px 16px 4px; }
+      .past { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 8px 16px; }
+      button.past:hover { background: var(--bg-soft); }
+      .past > svg, .past > .cursor { margin-top: 1px; }
+
+      .agents { display: flex; flex-direction: column; gap: 16px; padding: 16px; }
+      .agent { display: flex; align-items: flex-start; gap: 8px; }
+      .agent > .cursor { margin-top: 1px; }
+      .strip { display: flex; align-items: center; gap: 8px; padding: 8px 16px 12px; }
+      .wait { display: flex; flex-direction: column; gap: 8px; padding: 16px 16px 12px; }
+      .address { display: flex; gap: 8px; padding: 0 16px 16px; }
+    </style>
+  </head>
+  <body>
+    <main id="app"></main>
+    <!-- script -->
+  </body>
+</html>

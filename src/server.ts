@@ -395,6 +395,7 @@ server.registerTool(
       "- New nodes appear at (0, 0) on the current page. Append them to their parent, or position them away from existing content.",
       "- `figma.setCurrentPageAsync` does not finish while the Figma window is hidden (get_status: figmaWindowVisible). Work on another page through `page.loadAsync()` and `page.appendChild()` instead of switching to it.",
       "- Do not call `figma.closePlugin()` (it disconnects this bridge) or `figma.commitUndo()` / `figma.triggerUndo()` (the bridge manages undo). Code that does is rejected.",
+      "- Locked groups on the page named `Kursor …` are the agents' cursors, not part of the design. The bridge moves and removes them.",
       "",
       "Edits sent together run in the order they were sent. Use explicit node IDs in parallel calls. A script that may read the selection does not start if the user or an overlapping edit in the same file changed it, and no script starts if the page changed. Scripts that write Dev Mode status or component properties can leave several undo steps and skip automatic undo. Await all work before returning. The timeout includes queue time. Inspect the file after any interruption before retrying.",
       "",

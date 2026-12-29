@@ -71,7 +71,7 @@ Untuk agent lain, daftarkan perintah `figma-mcp-bridge` tanpa argumen:
 
 **4. Mulai mendesain**
 
-Jalankan agent, lalu di Figma pilih **Plugins → Development → Figma MCP Bridge**. Biarkan jendela plugin terbuka. Setelah statusnya **Connected to MCP server**, silakan minta sesuatu.
+Jalankan agent, lalu di Figma pilih **Plugins → Development → Figma MCP Bridge**. Biarkan jendela plugin terbuka. Setelah muncul tab dengan nama agent Anda, silakan minta sesuatu. Jendela itu lalu menampilkan apa yang sedang dikerjakan agent dan apa yang diubahnya, dan tiap agent punya kursor sendiri di kanvas. [Selengkapnya tentang jendela ini](docs/reference.id.md#jendela-plugin).
 
 Untuk Windows dan WSL, atau kalau perintahnya tidak ditemukan, lihat [rincian setup](docs/reference.id.md#rincian-setup).
 

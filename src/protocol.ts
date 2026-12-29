@@ -13,8 +13,8 @@ export const UPDATE_BOTH = "Safe cancellation is unavailable. Update the MCP ser
 /**
  * Every agent session runs its own server, and each server takes the first free
  * port of this range. The plugin looks at all of them, so that several agents
- * can work in one file. Keep it in step with PORTS in plugin/ui.html and
- * devAllowedDomains in plugin/manifest.json.
+ * can work in one file. Keep it in step with devAllowedDomains in
+ * plugin/manifest.json.
  */
 export const DEFAULT_PORT = 3055;
 export const LAST_PORT = 3064;
@@ -35,6 +35,8 @@ export interface PluginHello {
   pageName: string;
   editorType: string;
   pluginVersion: string;
+  /** The plugin window shows tool calls, so it wants to hear of them (CallMessage). */
+  activity?: boolean;
 }
 
 /** Parameters of each command the server can send to the plugin. */
@@ -220,8 +222,29 @@ export interface CommandMessage {
   overlaps?: string[];
   command: string;
   params: unknown;
-  /** Added by ui.html, whatever the server sent: the port the command came in through. */
+  /** The tool call this belongs to, for a window that shows them. */
+  call?: string;
+  /** Added by the plugin window, whatever the server sent: the port the command came in through. */
   client?: string;
+}
+
+/**
+ * An agent called a tool. Only for the plugin window: some tools send several
+ * commands, and some send none.
+ */
+export interface CallMessage {
+  type: "call";
+  id: string;
+  tool: string;
+  /** Its short arguments, and the length of its lists. */
+  args: Record<string, string | number | boolean>;
+}
+
+/** The answer to that call is on its way to the agent. */
+export interface CalledMessage {
+  type: "called";
+  id: string;
+  error?: string;
 }
 
 /** Tells the plugin window whose server this is. An older plugin ignores it. */

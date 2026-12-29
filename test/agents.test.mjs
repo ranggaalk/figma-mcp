@@ -47,8 +47,8 @@ const run = async (server, name, args) => {
 
 test("each agent gets its own port, and one window works for both", async () => {
   const figma = await openWindow();
-  assert.equal(plugin.label(), "2 agents connected");
-  assert.deepEqual(plugin.agents().map(([name, , port]) => [name, port]), [["Claude Code", String(FIRST)], ["Codex", String(FIRST + 1)]]);
+  assert.equal(plugin.title(), "2 agent tersambung");
+  assert.deepEqual(plugin.agents().map(([name, port]) => [name, port]), [["Claude Code", String(FIRST)], ["Codex", String(FIRST + 1)]]);
 
   const [one, two] = await Promise.all([
     run(claude, "build_design", { spec: { type: "frame", name: "Dari Claude" } }),
@@ -56,7 +56,10 @@ test("each agent gets its own port, and one window works for both", async () => 
   ]);
   assert.deepEqual([one.root.name, two.root.name], ["Dari Claude", "Dari Codex"], "every reply went to the agent that asked");
   assert.deepEqual(figma.currentPage.children.map((n) => n.name).sort(), ["Dari Claude", "Dari Codex"]);
-  assert.deepEqual(plugin.log().sort(), ["✓ Claude Code build_design", "✓ Codex build_design"]);
+  await until(() => plugin.history().length === 2, "both edits in the history");
+  const lines = plugin.everyone();
+  assert.match(lines[0], new RegExp(`^Claude Code .*port ${FIRST} Menyusun Dari Claude build_design 1 layer, \\d\\d\\.\\d\\d$`));
+  assert.match(lines[1], new RegExp(`^Codex .*port ${FIRST + 1} Menyusun Dari Codex build_design 1 layer, \\d\\d\\.\\d\\d$`));
 
   const status = await run(codex, "get_status");
   assert.equal(status.bridge.url, `ws://127.0.0.1:${FIRST + 1}`);
@@ -94,12 +97,12 @@ test("an agent that leaves takes only its own work along, and the next one gets 
   const figma = await openWindow();
   const third = await start({ name: "third-agent", version: "1" });
   await until(() => plugin.agents()[2]?.[0] === "third-agent", "the third agent");
-  assert.deepEqual(plugin.agents()[2].filter((_, i) => i !== 1), ["third-agent", String(FIRST + 2)]);
+  assert.deepEqual(plugin.agents()[2].slice(0, 2), ["third-agent", String(FIRST + 2)]);
 
   const lost = codex.call("execute_code", { code: "figma.createRectangle().name = 'codex'; await new Promise((d) => setTimeout(d, 5000));" });
   await until(() => figma.currentPage.children.length === 1, "the edit of Codex");
   const kept = run(claude, "build_design", { spec: { type: "frame", name: "Claude" } });
-  await until(() => plugin.agents()[0][1] === "build_design", "the edit of Claude Code to wait its turn");
+  await until(() => plugin.agents()[0][2] === "menunggu", "the edit of Claude Code to wait its turn");
   plugin.dropConnection(FIRST + 1);
   assert.match(textOf(await lost), /disconnected before the command finished/);
   await kept;
@@ -110,7 +113,7 @@ test("an agent that leaves takes only its own work along, and the next one gets 
   await until(() => plugin.agents().length === 2, "the third agent to leave");
   open.push(await start({ name: "fourth-agent", version: "1" }));
   await until(() => plugin.agents()[2]?.[0] === "fourth-agent", "the fourth agent");
-  assert.equal(plugin.agents()[2][2], String(FIRST + 2));
+  assert.equal(plugin.agents()[2][1], String(FIRST + 2));
 });
 
 test("get_changes tells every agent what the user and the other agents did", async () => {
@@ -251,7 +254,7 @@ test("a full range and an older plugin are explained", async () => {
 test("the ports are the same in the server, the plugin window and its manifest", () => {
   const ports = Array.from({ length: LAST_PORT - DEFAULT_PORT + 1 }, (_, i) => DEFAULT_PORT + i);
   const html = readFileSync(ROOT + "plugin/ui.html", "utf8");
-  assert.deepEqual(JSON.parse(html.match(/const PORTS = (\[.*\]);/)[1]), ports);
+  assert.deepEqual(["DEFAULT_PORT", "LAST_PORT"].map((name) => Number(html.match(new RegExp(`\\b${name} = (\\d+);`))[1])), [DEFAULT_PORT, LAST_PORT]);
   const { networkAccess } = JSON.parse(readFileSync(ROOT + "plugin/manifest.json", "utf8"));
   assert.deepEqual(networkAccess.devAllowedDomains, ports.flatMap((port) => [`http://localhost:${port}`, `ws://localhost:${port}`]));
 });

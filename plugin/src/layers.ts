@@ -2,6 +2,7 @@
 
 import type { CommandParams } from "../../src/protocol";
 import { freeSpot, resolveParent } from "./builder";
+import { layersOn } from "./cursors";
 import { refreshVariables } from "./helpers";
 import { ensureAllPagesLoaded } from "./library";
 import { requireNode, round, type Json } from "./util";
@@ -55,14 +56,14 @@ export async function searchRoots(withinNodeId: string | undefined, allPages: bo
     const node = await requireNode(withinNodeId);
     if (node.type === "PAGE") {
       await node.loadAsync();
-      return node.children.slice();
+      return layersOn(node);
     }
     return node.type === "DOCUMENT" ? searchRoots(undefined, true) : [node as SceneNode];
   }
-  if (!allPages) return figma.currentPage.children.slice();
+  if (!allPages) return layersOn(figma.currentPage);
   await ensureAllPagesLoaded();
   const out: SceneNode[] = [];
-  for (const page of figma.root.children) out.push(...page.children);
+  for (const page of figma.root.children) out.push(...layersOn(page));
   return out;
 }
 

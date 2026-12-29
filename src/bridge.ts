@@ -4,7 +4,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import {
   isSafeRead, PLUGIN_TIMEOUT_MARGIN_MS, PLUGIN_VERSION, PROTOCOL_VERSION, UPDATE_BOTH,
-  type AgentInfo, type AgentMessage, type CancelMessage, type CommandMessage, type CommandName, type CommandParams, type PluginHello, type ReadCommand, type StartMessage,
+  type AgentInfo, type AgentMessage, type CalledMessage, type CallMessage, type CancelMessage, type CommandMessage, type CommandName, type CommandParams, type PluginHello, type ReadCommand, type StartMessage,
 } from "./protocol.js";
 
 const helloSchema = z.object({
@@ -14,7 +14,22 @@ const helloSchema = z.object({
   pluginVersion: z.string().min(1),
   sessionId: z.string().min(1).optional(),
   protocolVersion: z.number().int().optional(),
+  activity: z.boolean().optional(),
 });
+
+const MAX_ARG_CHARS = 120;
+const MAX_ERROR_CHARS = 1000;
+
+/** What the plugin window needs to put a tool call into words. */
+function briefly(args: unknown): CallMessage["args"] {
+  const out: CallMessage["args"] = {};
+  for (const [key, value] of Object.entries(args ?? {})) {
+    if (typeof value === "string") out[key] = value.slice(0, MAX_ARG_CHARS);
+    else if (typeof value === "number" || typeof value === "boolean") out[key] = value;
+    else if (Array.isArray(value)) out[key] = value.length;
+  }
+  return out;
+}
 
 interface PluginConnection {
   /** Opaque connection number, safe to round-trip through JSON. */
@@ -101,6 +116,7 @@ export class FigmaBridge {
     running: string[];
     since?: SentEdit;
     turn?: Turn;
+    call?: string;
   }>();
   private readonly pending = new Map<string, PendingRequest>();
   private readonly interruptions: Interruption[] = [];
@@ -393,18 +409,33 @@ export class FigmaBridge {
   /**
    * Runs `receive`, which starts a tool call, with the next place in line. The
    * call gives it up when it sends its first command. The function returned
-   * does the same, for a call that ends without sending any.
+   * does the same, for a call that ends without sending any. Pass it the error
+   * if there was one: the plugin window shows how each call went.
    */
-  takeTurn(receive: () => void): () => void {
+  takeTurn(receive: () => void, tool?: { name: string; arguments?: unknown }): (error?: string) => void {
     const target = this.target.getStore();
-    if (!target) return this.captureTarget()(() => this.takeTurn(receive));
-    let end = () => {};
+    if (!target) return this.captureTarget()(() => this.takeTurn(receive, tool));
+    let end: (error?: string) => void = () => {};
     const connection = this.connections.find((c) => c.id === target.id);
     if (connection) {
-      const { line } = connection;
-      const ended = new Promise<void>((resolve) => { end = resolve; });
+      const { line, socket } = connection;
+      let endTurn = () => {};
+      const ended = new Promise<void>((resolve) => { endTurn = resolve; });
       connection.line = line.then(() => ended);
-      target.turn = { before: line, end };
+      target.turn = { before: line, end: endTurn };
+      end = endTurn;
+      if (tool && connection.hello?.activity) {
+        const id = randomUUID();
+        target.call = id;
+        const tell = (message: CallMessage | CalledMessage) => {
+          if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+        };
+        tell({ type: "call", id, tool: tool.name, args: briefly(tool.arguments) });
+        end = (error) => {
+          endTurn();
+          tell({ type: "called", id, ...(error === undefined ? {} : { error: error.slice(0, MAX_ERROR_CHARS) }) });
+        };
+      }
     }
     receive();
     return end;
@@ -479,7 +510,7 @@ export class FigmaBridge {
     if (edit) connection.lastEdit = connection.lastEdit.next = { id };
     // The server timer still covers transport. Do not send this machine's wall clock to Figma.
     const budgetMs = timeoutMs > PLUGIN_TIMEOUT_MARGIN_MS ? timeoutMs - PLUGIN_TIMEOUT_MARGIN_MS : timeoutMs;
-    const message: CommandMessage = { type: "command", id, command, params, budgetMs, overlaps, protocolVersion: PROTOCOL_VERSION };
+    const message: CommandMessage = { type: "command", id, command, params, budgetMs, overlaps, protocolVersion: PROTOCOL_VERSION, call: target?.call };
     const cancel = (reason: string, cause: Interruption["reason"]) => {
       const request = this.pending.get(id);
       if (!request) return;

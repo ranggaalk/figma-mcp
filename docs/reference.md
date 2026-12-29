@@ -265,7 +265,7 @@ JavaScript cannot be stopped from outside, but waiting code can only wake up thr
 - **A `teamlibrary` permission error**: the plugin still uses an old manifest. Copy `manifest.json` again, or import the manifest again, then restart the plugin.
 - **"Ports 3055 to 3064 are all in use"**: ten agent sessions run this server. Close one of them. When a session ends, its server finishes the edits it was given, frees the port and exits. Servers started before this was added keep the port until their process is stopped.
 - **A second agent says the plugin is not connected**: the plugin window was opened by an older version, which knows only port 3055. Close it and run the plugin again.
-- **Changing the ports**: change them in three places: the variable `FIGMA_BRIDGE_PORT` (a port, or a range such as `3055-3064`), `PORTS` in `plugin/ui.html`, and `devAllowedDomains` in `plugin/manifest.json`.
+- **Changing the ports**: change them in three places: the variable `FIGMA_BRIDGE_PORT` (a port, or a range such as `3055-3064`), `DEFAULT_PORT` and `LAST_PORT` in `src/protocol.ts` (then run `bun run build`), and `devAllowedDomains` in `plugin/manifest.json`.
 
 ## Several agents at once
 
@@ -279,6 +279,32 @@ Every agent session runs its own server, on the first free port from 3055 to 306
 
 Nothing stops two agents from changing the same layer one after the other. Give each its own screens. When an edit fails, its undo can also reach edits made since by you, as before; the edits of other agents are separate undo steps.
 
+## The plugin window
+
+The window shows the work of the agents while you watch the file. Its text is in Indonesian.
+
+- **Tabs**: one for each connected agent, with its port and whether it is working (*bekerja*), waiting for its turn (*menunggu*) or ready (*siap*). With two or more agents, *Semua* shows all of them.
+- **Picture**: the screen the agent works on, with its cursor at the layers it changes. Pictures are made in the plugin and stay in its window.
+- **Activity**: what the agent is doing in plain words, with the name of the tool in small letters below.
+- **Changes**: each layer with its values before and after, and buttons to see the screen before and after (*Sebelum*, *Sesudah*). The target button selects the layer on the canvas. Size and position are listed only if the agent asked for them, or if nothing else changed.
+- **History** (*Riwayat*): earlier calls since the window was opened. Click one to see it again; the next edit brings the window back to the present.
+- **Failures**: what happened, whether anything in the file changed, and the original message.
+- **Small window**: the button with the two arrows shrinks it to one line per agent. The plugin remembers that. No pictures are made while it is small.
+
+An edit waits for its picture "before" at most 0.3 seconds. In a real file, a change took about 30 ms, or about 120 ms right after a script. Agents whose server is older show up too, with the commands they send instead of the tools they call.
+
+### The agents' cursors on the canvas
+
+Each agent has a named cursor on the canvas, at the layer it changed last. The arrow button in the plugin window hides or shows them, and the plugin remembers that.
+
+Figma has no cursors for plugins, so these are real layers: locked groups named `Kursor …`. That means:
+
+- A cursor moves only when its agent changes the file. While the agent reads or checks, it stays where it is.
+- Colleagues in the same file see them, and an export of a whole page includes them. An export of a frame does not.
+- One undo takes back an edit together with the move of its cursor.
+- The other tools look past them. While an `execute_code` script that changes the file runs, or a version is saved, all cursors on that page are taken off. A script that only reads can still see them.
+- A cursor goes away five minutes after the agent's last edit, ten seconds after the agent disconnects, and when the plugin window closes. If Figma goes down without warning, the next start of the plugin removes what is left.
+
 ## Development
 
 ```bash
@@ -288,7 +314,7 @@ bun run test:node   # the same tests on Node, with `node --test`
 
 Each test file has its own port. `TEST_PORT_OFFSET=100` shifts them all, so Bun and Node can run at the same time.
 
-The tests run a real MCP client → `dist/server.js` → WebSocket → `plugin/code.js`, with the mocked Figma API in `test/mock-figma.mjs`. The mock copies the Figma rules that often cause errors: fonts must be loaded, `FILL` and `HUG` are valid only in some places, pages load on demand, and undo behaves as observed in real Figma.
+The tests run a real MCP client → `dist/server.js` → WebSocket → `plugin/code.js` (and for the plugin window also `plugin/ui.html`), with the mocked Figma API in `test/mock-figma.mjs`. The mock copies the Figma rules that often cause errors: fonts must be loaded, `FILL` and `HUG` are valid only in some places, pages load on demand, and undo behaves as observed in real Figma.
 
 | Part | Location |
 | --- | --- |
@@ -317,6 +343,10 @@ The tests run a real MCP client → `dist/server.js` → WebSocket → `plugin/c
 | Plugin: queue, undo and rollback | `plugin/src/mutation.ts` |
 | Plugin: page and selection while scripts wait | `plugin/src/view.ts` |
 | Plugin: stopping code that still waits | `plugin/src/run.ts` |
+| Plugin: what the window shows of an edit, with pictures | `plugin/src/activity.ts`, `activity-types.ts` |
+| Plugin window: connections, words, layout | `plugin/src/ui/` |
+| The agents' cursors on the canvas | `plugin/src/cursors.ts` |
+| Building `plugin/code.js` and `plugin/ui.html` | `scripts/build-plugin.mjs` |
 | Built-in skills (loaded by `src/skills.ts`) | `skills/` |
 
 ## Limits
@@ -325,5 +355,5 @@ The tests run a real MCP client → `dist/server.js` → WebSocket → `plugin/c
 - Commands go to the most recently connected plugin by default. `select_file` keeps the selection when the same plugin session reconnects. After restarting the server or plugin, check `get_status` and use `select_file` with the new connection number. Another document can have the same name. Digits alone always mean a connection ID. For a file with a numeric name, use its ID from `get_status`.
 - If `get_changes` returns `omitted`, call it again with `keep: false` to read the remaining changes. Use `keep: true` to leave the list intact.
 - `get_changes` watches only the pages opened while the plugin runs. An edit of yours made exactly while the agent changes the file, or up to 0.4 seconds later, can be missed, because Figma does not tell the two apart.
-- One agent session at a time (one port).
+- Up to ten agent sessions at a time, one per port. Their edits take turns.
 - Comments, reading the version history, and lists of files and projects are not available; only the REST API has them.

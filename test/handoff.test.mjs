@@ -857,6 +857,27 @@ test("get_changes reports the user's edits and not the agent's", async () => {
   assert.equal((await run("get_changes")).changes[0].by, "someone else in this file");
 });
 
+test("get_changes does without layers Figma cannot look up", async () => {
+  const [kept, ...lost] = Array.from({ length: 4 }, () => figma.createRectangle());
+  await run("get_changes");
+  const edit = (node) => ({ type: "PROPERTY_CHANGE", node, properties: ["x"], origin: "REMOTE" });
+  figma._test.emitChanges([...lost, kept].map(edit));
+  const getNode = figma.getNodeByIdAsync;
+  figma.getNodeByIdAsync = async (id) => {
+    if (id === kept.id) return getNode.call(figma, id);
+    await sleep(300);
+    throw new Error("Unable to establish connection to Figma after 10 seconds.");
+  };
+  try {
+    const start = Date.now();
+    assert.deepEqual((await run("get_changes")).changes.map((c) => c.nodeId), [kept.id]);
+    assert.ok(Date.now() - start < 800, "it waits for all of them at once");
+  } finally {
+    figma.getNodeByIdAsync = getNode;
+    for (const node of [kept, ...lost]) node.remove();
+  }
+});
+
 test("get_changes preserves unreported layers and edits arriving during a read", async () => {
   const nodes = [figma.createRectangle(), figma.createRectangle(), figma.createRectangle()];
   const edit = (node, property) => ({ type: "PROPERTY_CHANGE", node, properties: [property], origin: "REMOTE" });
