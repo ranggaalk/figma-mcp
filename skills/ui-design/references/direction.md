@@ -69,6 +69,15 @@ Choose the strategy before the hue.
 
 Then the hue: from the brand or its name, else from the subject's own things, else from what the competitors are not. A brand called Red Thread that is mostly blue has lost its name. If the hue is only your habit, put one at least 40° away beside it on the real screen and keep the one that fits subject and audience better. Warm greys, green, red, pink, brown and orange are used far less than blue and do just as well. State colours (error, success) must stay distinct from the main colour; a red brand needs errors that also say so in words and with an icon.
 
+Then the ground, warm or cool against the accent:
+
+- **Opposite** when the accent is a signal people must find: orange on blue-grey, teal on warm white.
+- **The same hue** when colour is the mood and nothing has to jump out. The accent then stands on lightness alone: keep it 0.3 from the ground.
+- **The brand fixes the accent**: move ground, tints and text. **It fixes a pale ground**: keep it, deepen the highlight and outline the card, or give the pale colour to the card and make the ground dark.
+- **Vivid means small.** Near-black text on a large block of vivid orange or yellow passes contrast and still looks like a warning sign or Halloween. Keep the accent as a marker and give the block to the ink colour with white text; or deepen the accent until white reads on it; or use a pale tint with dark text of the same hue.
+
+Put two grounds side by side on the real screen, one of them not your first choice. How far apart: `references/foundations.md`.
+
 ## Structures
 
 Before "sidebar plus cards", consider: a list with a detail pane · one column with a strong order · a timeline or agenda as the page · a map or plan as the page · a table that fills the page with a summary line on top · a canvas with an inspector · a conversation · full-width bands of different height · a split with the subject on one side and the decision on the other.

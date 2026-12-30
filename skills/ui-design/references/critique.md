@@ -10,7 +10,7 @@ Judge from large to small. A wrong colour value does not matter on a page where 
 2. **Hierarchy.** Blur your eyes or shrink the picture to 200 px. What is left? Is that the ranking?
 3. **Grouping.** Can you tell what belongs together without reading?
 4. **Idea and character.** What does it tell without words? Logo covered: which product is it? Is it inviting to the person it is for? Which choices are reflexes?
-5. **Type and colour.** Steps clear? Accent in one place? Contrast measured, not guessed?
+5. **Type and colour.** Steps clear? Accent in one place? Contrast measured, not guessed? In the 200 px picture, does the card still stand off its ground?
 6. **Craft.** Edges, gaps, corners, icons, clipping.
 7. **Reality.** Long names, big numbers, nothing, errors, narrow, dark, keyboard, touch.
 
@@ -20,6 +20,7 @@ These were found by a fresh pair of eyes in designs whose makers had called them
 
 - Page title, sidebar title and side-panel title start at slightly different heights.
 - Two elements in the accent colour, one of them unimportant.
+- A pale highlight exactly as light as the page behind its card: it reads as a hole in the card.
 - The strongest button is for a rare action, louder than the information the screen is about.
 - Labels in a chart run into a line, a dot or each other.
 - Amounts in one column end 1–3 px apart (a different padding in one row).

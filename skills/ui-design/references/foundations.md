@@ -22,7 +22,8 @@ Starting points for when the product has no values of its own. Its own always wi
 ## Colour
 
 - Work in OKLCH: equal lightness steps look equal, which HSL cannot promise. `make_palette` with format "ramp", or `node scripts/palette.mjs ramp <hex>`.
-- Tint the neutrals slightly toward the main colour (chroma 0.005–0.015). Pure grey beside a strong colour looks dirty.
+- Neutrals lean, warm or cool, on purpose: pure grey beside a strong colour looks dirty. For a tool, chroma 0.005–0.015 toward the main colour. Where the ground is part of the picture (landing page, poster, one big card), go further and choose the side (`references/direction.md`): cool chroma 0.02–0.03 at lightness 0.86–0.90, warm 0.012–0.02 at 0.90–0.92. More than that turns to baby blue or putty. Text, lines and shadows lean with the ground, not with the accent.
+- Areas need distance, and a contrast ratio does not measure it. Steps in OKLCH lightness: a card that is the subject 0.09–0.13 from its ground (dark mode 0.10); closer than 0.07 only with a border or shadow; a highlight on a white card 0.10–0.12 darker, chroma 0.05–0.07 in the accent's hue. White cannot get lighter, so darken the ground: the theme of `make_palette` is a quiet one, its page only 0.02 below the card.
 - Contrast: 4.5:1 for text, 3:1 for text from 24 px (or 19 px bold), for icons and for the borders of controls. Placeholder text too.
 - Roles, not colour names: background, surface, raised, text, text-muted, border, control border, main, on-main, main-soft, danger, warning, success, each with an on- colour.
 - Never by colour alone: status also has a word or an icon.
